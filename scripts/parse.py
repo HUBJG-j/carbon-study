@@ -514,7 +514,21 @@ def main():
         embeds(Path(sys.argv[2]))
         return
     args = json.loads(sys.stdin.readline())
-    if sys.argv[1] == "preview":
+    if sys.argv[1] == "lesson-photo":
+        import base64, io
+        from PIL import Image
+
+        raw = base64.b64decode(args["data"], validate=True)
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as photo:
+            if photo.width * photo.height > 6000000 or max(photo.size) > 3200:
+                raise ValueError("请裁剪后再试")
+            image = photo.convert("RGB")
+            image.info.clear()
+            out = io.BytesIO()
+            image.save(out, format="PNG")
+            text = ocr(image) if args.get("ocr") else ""
+            send(data=base64.b64encode(out.getvalue()).decode("ascii"), text=text[:12000])
+    elif sys.argv[1] == "preview":
         import pymupdf
 
         with pymupdf.open(args["path"], filetype="pdf") as d:

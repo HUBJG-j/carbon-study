@@ -12,6 +12,7 @@ export type Task = {
 }
 export type Slot = { course: string; task: string; day: string; minutes: number; locked: boolean }
 export type Log = {
+  lesson?: string
   id: string
   task: string
   day: string
@@ -62,6 +63,8 @@ export type Memory = {
   agent?: string
 }
 export type State = {
+  lessonTail?: string | null
+  lessonDrafts?: string[]
   title: string
   exam: string
   color: string

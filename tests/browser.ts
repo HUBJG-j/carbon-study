@@ -21,7 +21,12 @@ const executablePath = candidates.find((p) => p && fs.existsSync(p))
 const dir = path.resolve(base, 'verification', 'screens')
 fs.mkdirSync(dir, { recursive: true })
 const root = path.join(base, 'verification', 'browser-' + uid())
-const { app, d } = await createApp({ port: 0, home: root, test: true, local: path.join(root, 'private') })
+const { app, d, lib } = await createApp({
+  port: 0,
+  home: root,
+  test: true,
+  local: path.join(root, 'private'),
+})
 await app.ready()
 const url = await listenFixture(app.server)
 const b = await chromium.launch({ executablePath, headless: true })
@@ -140,14 +145,38 @@ try {
     { timeout: 90000 },
   )
   await nav(desktop, 'library/' + first.id)
+  // Deliberately hold the vector response until a literal one-character hit is
+  // usable. This checks the actual fast path instead of increasing the timeout.
+  let release!: () => void
+  const block = new Promise<void>((ok) => {
+    release = ok
+  })
+  const original = lib.searchActive.bind(lib)
+  let slow = false
+  lib.searchActive = async (input) => {
+    if (input.semantic === true) {
+      slow = true
+      await block
+    }
+    return original(input)
+  }
   await desktop.locator('.searchinput input').fill('秩')
   await btn(desktop, '全文检索').click()
-  await desktop.locator('.hit').first().waitFor()
+  try {
+    await desktop.locator('.hit').first().waitFor()
+    assert(slow)
+    assert((await desktop.locator('.hit').first().innerText()).includes('不改变矩阵的秩'))
+  } finally {
+    release()
+    lib.searchActive = original
+  }
+  await desktop.locator('.results b').first().filter({ hasNotText: '正在补充' }).waitFor({ timeout: 45000 })
   await shot(desktop, 'library')
   await desktop.locator('.hit').first().click()
   await desktop.locator('.part').first().waitFor()
   await shot(desktop, 'reader')
   await btn(desktop, 'AI').click()
+  await btn(desktop, 'AI 辅助').click()
   await desktop.locator('.tutor').waitFor()
   await desktop.locator('.tutor select[aria-label="选择教学助手"]').selectOption('codex')
   await desktop.locator('.composer textarea').fill('继续学习非零行。')
@@ -204,6 +233,7 @@ try {
   }
   await nav(mobile, 'task/' + first.id + '/' + tid)
   await btn(mobile, 'AI').click()
+  await btn(mobile, 'AI 辅助').click()
   await mobile.locator('.tutor').waitFor()
   await shot(mobile, 'mobile-teaching')
   await btn(mobile, '收起教学助手').click()

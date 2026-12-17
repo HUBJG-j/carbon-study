@@ -1,7 +1,7 @@
 {
   "name": "carbon-study",
   "productName": "Carbon Model Lab",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "type": "module",
   "private": true,
   "engines": {
@@ -20,10 +20,13 @@
     "@fastify/multipart": "^10.0.0",
     "@fastify/static": "^11.0.0",
     "@modelcontextprotocol/sdk": "^1.25.3",
+    "acorn": "^8.19.2",
     "fastify": "^5.6.2",
+    "html-to-image": "^1.11.13",
     "ipaddr.js": "^2.5.0",
     "katex": "^0.19.1",
     "lucide-react": "^0.562.0",
+    "parse5": "^8.1.1",
     "qrcode": "^1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

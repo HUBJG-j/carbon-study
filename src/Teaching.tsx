@@ -63,7 +63,7 @@ export function Teaching({ close }: { close: () => void }) {
   const name = (s: string) =>
     s === 'manual' ? '手动导入' : agents.find((a) => a.id === s)?.label || teacherName(s)
   const chats = h.memories.filter((m) => m.layer === '原始' && (!task || m.task === task))
-  const recent = data.jobs.find((j) => j.branch === c?.branch)
+  const recent = data.jobs.find((j) => j.branch === c?.branch && !j.session)
   const isWorking = ['running', 'submitting'].includes(recent?.status)
   const missing = !!task && !c?.tasks.some((t) => t.id === task)
   const drafts = data.proposals.filter((p) => p.branch === c?.branch)

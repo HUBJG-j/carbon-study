@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { Readable } from 'node:stream'
 import { Lab, check, Problem, uid, txt, now, hash, type Row } from './core.ts'
 import { Library } from './library.ts'
+import { readFlow, events } from './flow.ts'
+import { mainThread, questionBook, sessionStatus } from '../lesson.ts'
 import { layers, dayKey, validateSlots, type Course, type Memory } from '../shared.ts'
 
 const key = z.string().min(1).max(80),
@@ -16,6 +18,19 @@ const slot = z.object({
 })
 const common = { course: key, branch: key.optional() }
 export const specs = {
+  get_learning_flow: {
+    help: '按活动路线读取课程学习流程图，包括有证据的追问、作答与批改边；chronology 仅代表时间顺序。可限定祖先存档、场次或线程。',
+    schema: z.object({
+      ...common,
+      session: key.optional(),
+      thread: key.optional(),
+      node: key.optional(),
+      checkpoint: key.optional(),
+      query: query.optional(),
+      offset: z.number().int().min(0).default(0),
+      limit: z.number().int().min(1).max(100).default(30),
+    }),
+  },
   get_learning_context: {
     help: '获取当前课程、任务、相关记忆和教学接力摘要。',
     schema: z.object({
@@ -237,9 +252,32 @@ export function context(d: Lab, c: Course, task?: string, q?: string, taskOffset
       }
       correctedLogs.set(log.slice(4), updated.text)
     }
+  const classroom = events(d, c).filter((n) => n.thread === mainThread)
+  const recentRoom = classroom.findLast((n) => !task || n.task === task)?.session
+  const lesson = classroom.filter((n) => n.session === recentRoom)
   return {
     course: c.id,
     title: c.title,
+    ...(lesson.length
+      ? {
+          classroom: {
+            session: recentRoom,
+            goal: lesson[0].text.slice(0, 500),
+            status: sessionStatus(lesson),
+            latest: lesson.at(-1)!.id,
+            next: lesson.findLast((n) => n.next)?.next?.slice(0, 600),
+            pending: questionBook(lesson)
+              .filter((q) => !q.grade)
+              .slice(-16)
+              .map((q) => ({
+                node: q.question.id,
+                no: q.question.exercise!.no,
+                stage: q.question.exercise!.stage,
+                submitted: !!q.answer,
+              })),
+          },
+        }
+      : {}),
     branch: c.branch,
     checkpoint: c.head,
     exam: c.exam,
@@ -358,6 +396,17 @@ export async function invoke(d: Lab, lib: Library, g: Grant, name: Name, input: 
   }
   const work = async () => {
     switch (name) {
+      case 'get_learning_flow': {
+        if (a.checkpoint) {
+          check(
+            visible(d, c).some((p) => p.id === a.checkpoint),
+            '该节点不在当前路线',
+            403,
+          )
+          Object.assign(c, d.body(a.checkpoint, c.id), { head: a.checkpoint })
+        }
+        return readFlow(d, c, a)
+      }
       case 'get_learning_context':
         return context(d, c, a.task, a.query, a.taskOffset)
       case 'resume_learning': {

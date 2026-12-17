@@ -3,6 +3,7 @@ import remarkMath from 'remark-math'
 import remarkGfm from 'remark-gfm'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
+import { mathText } from './math-text.ts'
 export default function Rich({
   text,
   sources,
@@ -13,24 +14,14 @@ export default function Rich({
   jump?: (id: string) => void
 }) {
   // Only a reference supplied by the host can become an in-app jump. A missing label stays plain text.
-  const content =
-    jump && sources
-      ? text
-          .split(/(```[\s\S]*?```|`[^`\n]*`)/g)
-          .map((s, i) =>
-            i % 2
-              ? s
-              : s.replace(/\[(M\d{1,2})\](?!\()/g, (label, id) =>
-                  sources[id] ? label + '(#cml-ref-' + id + ')' : label,
-                ),
-          )
-          .join('')
-      : text
+  const content = mathText(text, jump ? sources : undefined)
   return (
     <div className="markdown">
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[[rehypeKatex, { throwOnError: false, trust: false, strict: false, maxExpand: 500 }]]}
+        rehypePlugins={[
+          [rehypeKatex, { throwOnError: false, trust: false, strict: false, maxExpand: 500, maxSize: 40 }],
+        ]}
         components={{
           a: ({ href, children }) =>
             href?.startsWith('#cml-ref-') && jump && sources?.[href.slice(9)] ? (

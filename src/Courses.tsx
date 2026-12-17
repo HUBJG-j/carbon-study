@@ -14,6 +14,7 @@ import {
   History,
   Archive,
   FolderOpen,
+  Workflow,
   ArrowRight,
 } from 'lucide-react'
 import { dayAdd, progress, ratio, colors, total, minutesLabel } from '../shared.ts'
@@ -445,6 +446,10 @@ export function Courses() {
           </p>
         </div>
         <div className="courseLinks">
+          <button onClick={() => go('flow', c.id)}>
+            <Workflow />
+            课程流程图
+          </button>
           <button onClick={() => go('library', c.id)}>
             <FolderOpen />
             资料 {c.materials.length}

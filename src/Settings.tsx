@@ -93,7 +93,7 @@ export function Settings() {
   const bk = data.backup
   return (
     <>
-      <Heading title="设置" subtitle="Carbon Model Lab 1.1.0 · 本机数据与连接" />
+      <Heading title="设置" subtitle="Carbon Model Lab 2.0.0 · 本机数据与连接" />
       <div className="settingsgrid">
         <section className="panel">
           <h2 className="sectionheading">
@@ -517,6 +517,15 @@ export function SetupForm({ x }: { x: DialogState }) {
           <label>
             模型名称
             <input name="model" required />
+          </label>
+          <label>
+            支持的思考强度（可选）
+            <input name="efforts" placeholder="例如 low,medium,high" maxLength={120} />
+            <small>仅填写该模型实际支持的 reasoning_effort 值，留空则不传。</small>
+          </label>
+          <label className="checkbox">
+            <input type="checkbox" name="vision" />
+            模型支持 image_url 原图输入；未勾选时仅发本地 OCR 文字
           </label>
           <label>
             API 密钥 <small>本地无鉴权模型可留空</small>

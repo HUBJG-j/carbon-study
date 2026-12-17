@@ -297,7 +297,7 @@ test('REST all file boundaries, source locators, original range reads, manual co
   })
   assert.equal(denied.statusCode, 400)
 })
-test('a real stdio MCP client discovers all ten tools and reads back its own append via REST', async (t) => {
+test('a real stdio MCP client discovers all learning tools, reads the flow and reads back its own append via REST', async (t) => {
   const { url, c, grant, tool } = await setup(t)
   const value = await grant()
   const wire = new StdioClientTransport({
@@ -311,6 +311,11 @@ test('a real stdio MCP client discovers all ten tools and reads back its own app
     await client.connect(wire)
     const names = (await client.listTools()).tools.map((h) => h.name).sort()
     assert.deepEqual(names, Object.keys(specs).sort())
+    const flow = await client.callTool({
+      name: 'get_learning_flow',
+      arguments: { course: c.id, branch: c.branch },
+    })
+    assert(!flow.isError && JSON.stringify(flow.content).includes('cml.flow/1'))
     const write = await client.callTool({
       name: 'append_memory',
       arguments: { course: c.id, layer: '接力', text: '接续测试曲线', requestId: uid() },

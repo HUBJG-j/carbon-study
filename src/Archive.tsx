@@ -14,6 +14,7 @@ import {
   Pin,
   PinOff,
   Bookmark,
+  Workflow,
 } from 'lucide-react'
 import { type State, type Memory, layers, progress, total } from '../shared.ts'
 import {
@@ -35,7 +36,7 @@ export const teacherName = (id?: string) =>
   (({ codex: 'Codex', dsh: 'DSH', antigravity: 'Antigravity', manual: '手动导入' }) as Item)[id || ''] ||
   '自定义助手'
 export function ArchivePage() {
-  const { data, course: c, open, go, notice, act, route } = useLab()
+  const { data, course: c, open, go, notice, act, route, lead } = useLab()
   const [view, setView] = useState('学习记忆'),
     [filter, filterBy] = useState('全部'),
     [q, setQ] = useState(''),
@@ -76,6 +77,10 @@ export function ArchivePage() {
     <>
       <Heading title="训练档案" subtitle="每次学习都有记录，旧存档可以另开一条学习路线。">
         <SelectCourse id={c.id} onChange={(id) => go('archive', id)} />
+        <button className="secondary" onClick={() => go('flow', c.id)}>
+          <Workflow />
+          课程流程图
+        </button>
         <button className="primary" onClick={() => open('savepoint', { course: c.id })}>
           <Save />
           手动存档
@@ -200,6 +205,7 @@ export function ArchivePage() {
                 const cites = h.citations[m.id] || refs.flatMap((ref) => h.citations[ref.id] || [])
                 const pinned = c.pinned?.includes(m.id)
                 const log = c.logs.find((l) => m.source.includes('log:' + l.id))
+                const lesson = m.source.find((s) => s.startsWith('lesson:'))?.slice(7)
                 const src = c.materials.filter((x) => x.versions.some((v) => m.source.includes('file:' + v)))
                 return (
                   <article className={'record ' + (pinned ? 'pinned' : '')} key={m.id}>
@@ -241,6 +247,19 @@ export function ArchivePage() {
                       )}
                     </div>
                     <div className="pre mt12">{m.text}</div>
+                    {lesson && (
+                      <button
+                        className="textbtn mt8"
+                        onClick={async () => {
+                          const scope = { course: c.id, branch: c.branch }
+                          const target = await api('classroom/locate', { ...scope, node: lesson })
+                          lead({ ...scope, session: target.session, focus: target.focus })
+                        }}
+                      >
+                        <Workflow />
+                        定位课堂原文
+                      </button>
+                    )}
                     {(refs.length > 0 || cites.length > 0 || !!log || src.length > 0 || m.supersedes) && (
                       <details>
                         <summary>查看依据与来源</summary>

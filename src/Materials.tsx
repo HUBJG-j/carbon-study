@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, useRef } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, useRef } from 'react'
 import {
   Upload,
   File,
@@ -477,7 +477,7 @@ export function LibraryPage() {
     query('')
     selectTask('')
   }, [filter, routeKey])
-  useEffect(() => {
+  useLayoutEffect(() => {
     searchVersion.current++
     results(null)
     setBusy(false)
@@ -489,12 +489,29 @@ export function LibraryPage() {
     }
     setBusy(true)
     const request = ++searchVersion.current
+    // A cold vector model must not hold literal hits hostage. Do not pay for a
+    // second round trip on the common fast path or replace newer search results.
+    let settled = false
+    const args = { course: filter, kind, q, task }
+    const interim = semantic
+      ? window.setTimeout(() => {
+          if (settled || request !== searchVersion.current) return
+          void api('library/search', { ...args, semantic: false })
+            .then((response) => {
+              if (!settled && request === searchVersion.current && response.hits.length)
+                results(response.hits)
+            })
+            .catch(() => {})
+        }, 450)
+      : 0
     try {
-      const response = await api('library/search', { course: filter, kind, q, task, semantic })
+      const response = await api('library/search', { ...args, semantic })
       if (request === searchVersion.current) results(response.hits)
     } catch (e) {
       if (request === searchVersion.current) notice((e as Error).message)
     } finally {
+      settled = true
+      clearTimeout(interim)
       if (request === searchVersion.current) setBusy(false)
     }
   }
@@ -587,8 +604,17 @@ export function LibraryPage() {
           {hits && (
             <div className="results">
               <div className="row">
-                <b>正文匹配 · {hits.length} 条</b>
-                <button className="quiet" onClick={() => results(null)}>
+                <b>
+                  正文匹配 · {hits.length} 条{busy ? ' · 正在补充语义结果…' : ''}
+                </b>
+                <button
+                  className="quiet"
+                  onClick={() => {
+                    searchVersion.current++
+                    setBusy(false)
+                    results(null)
+                  }}
+                >
                   收起
                 </button>
               </div>

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, lazy, Suspense } from 'react'
 import {
   PanelLeft,
   Menu,
@@ -15,6 +15,9 @@ import {
   History,
   MoreHorizontal,
   FileText,
+  GraduationCap,
+  BookOpen,
+  MessagesSquare,
 } from 'lucide-react'
 import { sizeLabel } from '../shared.ts'
 import {
@@ -30,6 +33,7 @@ import {
   type DialogState,
   type Item,
   type UI,
+  type RoomLink,
 } from './ui.tsx'
 import { Dashboard, BudgetForm, DraftForm, Planner, Stats } from './Dashboard.tsx'
 import { Courses, CourseForm, TaskForm, Lesson, LogForm } from './Courses.tsx'
@@ -42,6 +46,15 @@ import { TimerBar } from './Study.tsx'
 import './style.css'
 import './components.css'
 import './study.css'
+const Classroom = lazy(() => import('./Classroom.tsx'))
+const FlowPage = lazy(() => import('./Flow.tsx'))
+function lastRoom(): RoomLink | null {
+  try {
+    return JSON.parse(sessionStorage.getItem('cml-room') || 'null')
+  } catch {
+    return null
+  }
+}
 
 function locationParts() {
   const sections = location.hash.slice(1).split('/').map(decodeURIComponent)
@@ -314,6 +327,12 @@ function Dialogs({ x }: { x: DialogState }) {
   }
 }
 function App() {
+  const [room, setRoom] = useState<RoomLink | null>(lastRoom)
+  const lead = useCallback((next: RoomLink | null) => {
+    if (next?.session) sessionStorage.setItem('cml-room', JSON.stringify(next))
+    else sessionStorage.removeItem('cml-room')
+    setRoom(next)
+  }, [])
   const [data, setData] = useState<Data>(),
     [route, setRoute] = useState(locationParts),
     [modal, setModal] = useState<DialogState | null>(null)
@@ -416,6 +435,7 @@ function App() {
     }
     sw?.addEventListener('controllerchange', update)
     const to = () => {
+      lead(null)
       setRoute(locationParts())
       setModal(null)
       menu(false)
@@ -432,7 +452,7 @@ function App() {
       if (e.key === 'Escape') menu(false)
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        if (!document.querySelector('.dialog')) open('search')
+        if (!document.querySelector('.dialog,.classroom')) open('search')
       }
     }
     window.addEventListener('keydown', key)
@@ -482,6 +502,7 @@ function App() {
         setData(undefined)
         setModal(null)
         teach(false)
+        lead(null)
         setPair(true)
       })
     }
@@ -524,7 +545,18 @@ function App() {
       </main>
     )
   const course = data.courses.find((c) => c.id === route[1]) || (!route[1] ? data.courses[0] : undefined)
-  const current = route[0] === 'task' ? 'courses' : route[0] === 'reader' ? 'library' : route[0]
+  const current =
+    route[0] === 'task'
+      ? 'courses'
+      : route[0] === 'reader'
+        ? 'library'
+        : route[0] === 'flow'
+          ? 'archive'
+          : route[0]
+  const enterAI = () => {
+    if (tutor) teach(false)
+    else open('modes')
+  }
   const act = async (a: Item, success?: string) => {
     try {
       const v = await api('action', {
@@ -554,7 +586,8 @@ function App() {
     refresh,
     act,
     go,
-    ask: () => teach(!tutor),
+    ask: enterAI,
+    lead,
   }
   const view: Item = {
     today: <Dashboard />,
@@ -564,6 +597,11 @@ function App() {
     library: <LibraryPage />,
     reader: <Reader key={route.join('.') + course?.branch} />,
     archive: <ArchivePage />,
+    flow: (
+      <Suspense fallback={<p>正在读取本路线…</p>}>
+        <FlowPage />
+      </Suspense>
+    ),
     stats: <Stats />,
     settings: <Settings />,
   }
@@ -591,6 +629,7 @@ function App() {
   return (
     <Space.Provider value={ctx}>
       <div
+        inert={!!room}
         className={
           'shell ' + (mobile ? 'menuopen ' : '') + (collapse ? 'collapsed ' : '') + (tutor ? 'teaching' : '')
         }
@@ -666,8 +705,8 @@ function App() {
               <i className="divider" />
               <button
                 className={'ai-button ' + (tutor ? 'active' : '')}
-                aria-expanded={tutor}
-                onClick={() => teach(!tutor)}
+                aria-expanded={tutor || modal?.type === 'modes'}
+                onClick={enterAI}
               >
                 <Sparkles />
                 AI
@@ -721,15 +760,86 @@ function App() {
           </button>
         </nav>
         {modal && <Dialogs key={modal.type} x={modal} />}
-        {message && (
-          <div className="toast" role="status">
-            <span>{message}</span>
-            <button className="icon" onClick={() => setMessage('')} aria-label="关闭提示">
-              <X />
-            </button>
-          </div>
+        {modal?.type === 'modes' && (
+          <Modal title="选择学习方式" close={close}>
+            <div className="mode-list">
+              <button aria-label="自主学习" onClick={close}>
+                <span>
+                  <BookOpen />
+                </span>
+                <div>
+                  <b>自主学习</b>
+                  <small>继续阅读、做笔记和训练，不调用模型。</small>
+                </div>
+                <ChevronRight />
+              </button>
+              <button
+                aria-label="AI 辅助"
+                onClick={() => {
+                  close()
+                  teach(true)
+                }}
+              >
+                <span>
+                  <MessagesSquare />
+                </span>
+                <div>
+                  <b>AI 辅助</b>
+                  <small>在当前页面旁边提问，发送前核对资料。</small>
+                </div>
+                <ChevronRight />
+              </button>
+              <button
+                aria-label="AI 主讲"
+                className="lead-choice"
+                onClick={() => {
+                  close()
+                  const c = course || data.courses[0]
+                  if (!c) {
+                    open('course')
+                    return
+                  }
+                  const task =
+                    route[0] === 'task' ? route[2] : route[0] === 'reader' ? reading.current?.task : ''
+                  lead({ course: c.id, branch: c.branch, task })
+                }}
+              >
+                <span>
+                  <GraduationCap />
+                </span>
+                <div>
+                  <b>AI 主讲</b>
+                  <small>进入全页课堂，边讲边练。划词追问、批改和进度自动存档。</small>
+                </div>
+                <ChevronRight />
+              </button>
+            </div>
+            <small>选择模式不会发送资料或消耗模型额度。</small>
+          </Modal>
         )}
       </div>
+      {room && (
+        <Suspense
+          fallback={
+            <div className="launch" role="status">
+              正在打开课堂…
+              <button className="quiet" onClick={() => lead(null)}>
+                返回
+              </button>
+            </div>
+          }
+        >
+          <Classroom link={room} key={room.course + room.branch} />
+        </Suspense>
+      )}
+      {message && (
+        <div className="toast" role="status">
+          <span>{message}</span>
+          <button className="icon" onClick={() => setMessage('')} aria-label="关闭提示">
+            <X />
+          </button>
+        </div>
+      )}
     </Space.Provider>
   )
 }

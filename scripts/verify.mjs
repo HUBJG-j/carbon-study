@@ -32,6 +32,9 @@ if (process.argv.includes('--full')) {
   run(python, '-B', 'scripts/models.py')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/browser.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/journey.ts')
+  run(node, '--disable-warning=ExperimentalWarning', 'tests/lesson-browser.ts')
+  if (process.env.CML_REFERENCE)
+    run(node, '--disable-warning=ExperimentalWarning', 'tests/lesson-reference.ts')
   process.env.CML_FAST_CHECK = '1'
   run(node, '--disable-warning=ExperimentalWarning', 'tests/performance.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/readers.ts')

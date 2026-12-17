@@ -6,6 +6,8 @@ import { Lab, check, Problem, uid, now, base, runtime, txt, hash, type Row } fro
 import { Library, type SearchHit } from './library.ts'
 import { context, proposal } from './tools.ts'
 import { Vault } from './vault.ts'
+import { Classroom } from './classroom.ts'
+import { photo } from './photos.ts'
 import { layers, type Course, type Layer } from '../shared.ts'
 const agents = ['codex', 'dsh', 'antigravity']
 export const names: Record<string, string> = {
@@ -79,7 +81,7 @@ export class Mesh {
       this.launch()
       this.init = this.rpc('initialize', {
         protocolVersion: '2025-06-18',
-        clientInfo: { name: 'carbon-model-lab', version: '1.1.0' },
+        clientInfo: { name: 'carbon-model-lab', version: '2.0.0' },
         capabilities: {},
       }).then(() => {
         this.proc?.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
@@ -99,7 +101,7 @@ export class Mesh {
     this.proc?.stdin.end()
   }
 }
-type Turn = {
+export type Turn = {
   id: string
   course: string
   branch: string
@@ -152,6 +154,7 @@ export function promptFor(info: Row, hits: SearchHit[], question: string) {
   ].join('\n')
 }
 export class Teaching {
+  classroom: Classroom
   d: Lab
   lib: Library
   mesh: Mesh
@@ -163,7 +166,14 @@ export class Teaching {
     this.d = lab
     this.lib = lib
     this.vault = vault
+    this.classroom = new Classroom(this)
     this.mesh = new Mesh(lab.cfg.mesh || path.resolve(base, '..', 'agent-mesh', 'mcp-server.mjs'))
+    // If the host stopped between writing a temporary bridge image and the receipt,
+    // only remove files attributable to this library's finished/reviewed turns.
+    for (const turn of lab.all<Turn>(
+      "SELECT j.* FROM jobs j JOIN lesson_turns t ON t.id=j.id JOIN kv ON kv.k='turn:'||j.id WHERE j.agent='codex' AND j.status IN ('completed','review') AND json_extract(kv.v,'$.lesson.image') IS NOT NULL",
+    ))
+      this.cleanupPhoto(turn)
     this.timer = setInterval(() => this.poll(), 4000)
     this.timer.unref()
   }
@@ -201,9 +211,20 @@ export class Teaching {
     const endpoint = u.href.replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions'
     const list = this.d.kv<Row[]>('providers', [])
     const id = 'custom-' + uid()
+    const efforts = txt(a.efforts, 120)
+      .split(/[,，\s]+/)
+      .filter(Boolean)
+    check(
+      efforts.every((v) => ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(v)),
+      '请填写服务实际支持的思考档位',
+    )
+    const vision = a.vision === true || a.vision === 'on'
     const secret = txt(a.secret, 4000)
     if (secret) await this.vault.put(id, secret)
-    this.d.set('providers', [...list, { label, model, endpoint, id, keySet: !!secret }])
+    this.d.set('providers', [
+      ...list,
+      { label, model, endpoint, id, keySet: !!secret, vision, efforts: [...new Set(efforts)] },
+    ])
     this.d.bump()
     return { id }
   }
@@ -338,12 +359,15 @@ export class Teaching {
       const fresh = d.course(c.id)
       check(fresh.head === c.head && fresh.branch === c.branch, '当前档案已变化，请核对后再发送', 409)
       check(
-        !d.get("SELECT 1 FROM jobs WHERE branch=? AND status IN ('submitting','running')", c.branch),
+        !d.get(
+          "SELECT 1 FROM jobs WHERE branch=? AND status IN ('submitting','running') AND id NOT IN (SELECT id FROM lesson_turns)",
+          c.branch,
+        ),
         '本路线仍有教学进行中，请等待原任务完成',
         409,
       )
       const last = d.get<Turn>(
-        "SELECT * FROM jobs WHERE branch=? AND status='completed' ORDER BY rowid DESC LIMIT 1",
+        "SELECT * FROM jobs WHERE branch=? AND status='completed' AND id NOT IN (SELECT id FROM lesson_turns) AND NOT EXISTS(SELECT 1 FROM kv WHERE k='detached-turn:'||jobs.id) ORDER BY rowid DESC LIMIT 1",
         c.branch,
       )
       const same = !a.newThread && last?.agent === agent
@@ -427,6 +451,12 @@ export class Teaching {
     const d = this.d,
       j = this.job(id)
     try {
+      const lesson = d.kv<Row>('turn:' + id, {}).lesson
+      const teacher = lesson?.teacher
+      const image =
+        lesson?.image && teacher?.vision
+          ? photo(d, this.toCourse(j), lesson.session, lesson.image).bytes
+          : undefined
       if (provider) {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' }
         if (provider.keySet) headers.Authorization = 'Bearer ' + (await this.vault.read(provider.id))
@@ -435,7 +465,21 @@ export class Teaching {
           headers,
           body: JSON.stringify({
             model: provider.model,
-            messages: [{ role: 'user', content: prompt }],
+            messages: [
+              {
+                role: 'user',
+                content: image
+                  ? [
+                      { type: 'text', text: prompt },
+                      {
+                        type: 'image_url',
+                        image_url: { url: 'data:image/png;base64,' + image.toString('base64') },
+                      },
+                    ]
+                  : prompt,
+              },
+            ],
+            ...(teacher?.effort ? { reasoning_effort: teacher.effort } : {}),
             stream: false,
           }),
           redirect: 'error',
@@ -447,7 +491,7 @@ export class Teaching {
         this.complete(j, data.choices[0].message.content)
         return
       }
-      const cwd = path.join(d.cfg.local || runtime, 'classrooms', j.course, j.branch)
+      const cwd = this.turnDirectory(j, lesson)
       fs.mkdirSync(cwd, { recursive: true })
       const args: Row = {
         prompt,
@@ -459,13 +503,19 @@ export class Teaching {
       }
       if (j.parentJobId) args.parentJobId = j.parentJobId
       if (j.agent === 'antigravity') {
-        args.model = 'pro'
+        args.model = teacher?.model || 'pro'
         args.title = 'CML · 课程教学'
         if (j.native) args.conversationId = j.native
       }
       if (j.agent === 'dsh' && j.native) args.taskId = j.native
       if (j.agent === 'codex') {
-        args.sandbox = 'workspace-write'
+        args.sandbox = lesson ? 'read-only' : 'workspace-write'
+        if (teacher?.model) args.model = teacher.model
+        if (teacher?.effort) args.effort = teacher.effort
+        if (image) {
+          args.lessonImage = 'lesson-' + id + '.png'
+          fs.writeFileSync(path.join(cwd, args.lessonImage), image, { flag: 'wx' })
+        }
         if (j.native) args.sessionId = j.native
       }
       const r = await this.mesh.call('ask_' + j.agent, args)
@@ -475,7 +525,39 @@ export class Teaching {
       if (!this.closed) this.review(id, (e as Error).message)
     }
   }
+  turnDirectory(j: Turn, lesson?: Row) {
+    return path.join(
+      this.d.cfg.local || runtime,
+      'classrooms',
+      j.course,
+      j.branch,
+      ...(lesson ? [lesson.session, lesson.thread] : []),
+    )
+  }
+  cleanupPhoto(j: Turn) {
+    if (j.agent !== 'codex') return
+    const lesson = this.d.kv<Row>('turn:' + j.id, {}).lesson
+    if (!lesson?.image || !lesson.teacher?.vision) return
+    if (
+      ![j.course, j.branch, j.id, lesson.session].every(
+        (v) => typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v),
+      ) ||
+      !/^(?:main|[a-f0-9-]{36})$/.test(lesson.thread)
+    )
+      return
+    const temp = path.join(this.turnDirectory(j, lesson), 'lesson-' + j.id + '.png')
+    try {
+      if (
+        fs.existsSync(temp) &&
+        fs.lstatSync(temp).isFile() &&
+        fs.realpathSync(temp) === path.resolve(temp) &&
+        hash(fs.readFileSync(temp)) === lesson.image
+      )
+        fs.unlinkSync(temp)
+    } catch {}
+  }
   review(id: string, reason: string) {
+    this.cleanupPhoto(this.job(id))
     this.d.run(
       "UPDATE jobs SET status='review',detail=? WHERE id=? AND status!='completed'",
       txt(reason.slice(0, 430) || '需核对原端', 450),
@@ -484,12 +566,18 @@ export class Teaching {
     this.d.bump()
   }
   receive(j: Turn, r: Row) {
+    if (this.job(j.id).status === 'completed') return
     const native = j.agent === 'codex' ? r.sessionId : r.targetId || r.taskId || r.conversationId
     const id = r.jobId || j.jobId || null
     const d = this.d
     d.run('UPDATE jobs SET jobId=?,native=coalesce(?,native) WHERE id=?', id, native || null, j.id)
     if (r.status === 'completed' && typeof r.reply === 'string' && r.reply.trim()) {
-      this.complete(j, r.reply)
+      try {
+        this.complete(j, r.reply)
+        this.cleanupPhoto(j)
+      } catch (e) {
+        this.review(j.id, e instanceof Problem ? e.message : '课堂结果保存未完成，请核对原任务，未重复发送')
+      }
       return
     }
     if (['starting', 'running', 'processing', 'cancel_requested'].includes(r.status) && id) {
@@ -516,6 +604,10 @@ export class Teaching {
       const c = this.toCourse(j),
         meta = d.kv<Row>('turn:' + j.id, {}),
         parsed = parseResponse(reply)
+      if (meta.lesson) {
+        this.classroom.complete(c, j, meta, reply)
+        return
+      }
       const s = String(parsed.answer).trim()
       check(s.length > 0 && s.length <= 160000, '回复为空或过长，请在原端检查')
       const task = c.tasks.some((t) => t.id === j.task) ? j.task : ''
@@ -626,6 +718,8 @@ export class Teaching {
     })
   }
   async pollOne(j: Turn, manual = false) {
+    check(!this.d.kv('detached-turn:' + j.id, false), '恢复快照只保留历史回执，不能向原会话查询后续结果', 409)
+    if (this.job(j.id).status === 'completed') return
     if (!j.jobId || this.active.has(j.id) || this.closed) return
     this.active.add(j.id)
     try {

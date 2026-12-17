@@ -141,6 +141,12 @@ const ddl = [
   'CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY, course TEXT NOT NULL, branch TEXT NOT NULL, parent TEXT, label TEXT NOT NULL, at TEXT NOT NULL, manual INTEGER, body BLOB NOT NULL)',
   'CREATE INDEX IF NOT EXISTS cp_course ON checkpoints(course,at)',
   'CREATE TABLE IF NOT EXISTS memory(id TEXT PRIMARY KEY,course TEXT NOT NULL,body TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS lesson_events(id TEXT PRIMARY KEY, course TEXT NOT NULL, prev TEXT, body TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS lesson_turns(id TEXT PRIMARY KEY, session TEXT NOT NULL, thread TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS lesson_lane ON lesson_turns(session,thread)',
+  'CREATE TABLE IF NOT EXISTS lesson_media(hash TEXT PRIMARY KEY, data BLOB NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS lesson_drafts(branch TEXT,session TEXT,key TEXT,body TEXT NOT NULL,PRIMARY KEY(branch,session,key))',
+  'CREATE TABLE IF NOT EXISTS lesson_draft_history(version TEXT PRIMARY KEY,course TEXT NOT NULL,session TEXT NOT NULL,prev TEXT,body TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, course TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, progress INTEGER DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS ver_hash ON versions(hash)',
   'CREATE TABLE IF NOT EXISTS parts(id INTEGER PRIMARY KEY, version TEXT NOT NULL, ord INTEGER NOT NULL, loc TEXT NOT NULL, body TEXT NOT NULL, start REAL, end REAL, vector BLOB, UNIQUE(version,ord))',
@@ -239,6 +245,8 @@ export class Lab {
     check(row, '未找到该课程的存档', 404)
     // Defaults must come from the selected checkpoint, never the route we are leaving.
     const value: State = {
+      lessonTail: null,
+      lessonDrafts: [],
       pinned: [],
       bookmarks: [],
       positions: {},
@@ -263,6 +271,11 @@ export class Lab {
   }
   save(c: Course, label: string, manual = false) {
     const id = uid()
+    if (c.lessonTail)
+      c.lessonDrafts = this.all(
+        "SELECT json_extract(body,'$.version') AS version FROM lesson_drafts WHERE branch=? ORDER BY rowid",
+        c.branch,
+      ).map((x) => x.version)
     c.positions = this.positions(c)
     const { branch, head, branches, id: cid, ...state } = c
     const encoded = deflateRawSync(Buffer.from(JSON.stringify(state)))
@@ -466,7 +479,7 @@ export class Lab {
     } else c.tasks.push(task)
     return task
   }
-  progress(c: Course, a: Row) {
+  progress(c: Course, a: Row, lesson?: string) {
     const t = this.task(c, a.task)
     const credit = int(a.credit ?? 0, 0, t.minutes - t.done),
       minutes = int(a.minutes ?? credit, 0, 1440)
@@ -488,6 +501,7 @@ export class Lab {
       this.set('studyTimer', null)
     }
     c.logs.push({
+      lesson,
       id: uid(),
       task: t.id,
       day: dayKey(),
@@ -500,13 +514,13 @@ export class Lab {
     })
     let left = credit
     c.slots.sort((x, y) => x.day.localeCompare(y.day))
-    for (const slot of c.slots.filter((s) => s.task === t.id)) {
+    for (const slot of c.slots.filter((s) => s.task === t.id && (!lesson || !s.locked))) {
       const take = Math.min(slot.minutes, left)
       slot.minutes -= take
       left -= take
     }
     c.slots = c.slots.filter((s) => s.minutes > 0)
-    if (detail)
+    if (detail && !lesson)
       this.remember(c, {
         layer: '过程',
         task: t.id,
@@ -782,6 +796,21 @@ export class Lab {
           )
           this.run('UPDATE courses SET branch=? WHERE id=?', bid, c.id)
           Object.assign(c, state, { branch: bid, head: a.checkpoint })
+          for (const version of state.lessonDrafts || []) {
+            const row = this.get(
+              'SELECT session,body FROM lesson_draft_history WHERE version=? AND course=?',
+              version,
+              c.id,
+            )
+            check(row, '该节点缺少课堂草稿记录，未切换路线')
+            this.run(
+              'INSERT INTO lesson_drafts VALUES(?,?,?,?)',
+              bid,
+              row.session,
+              JSON.parse(row.body).key,
+              row.body,
+            )
+          }
           id = bid
           label = '从存档新建 · ' + name
           break
@@ -829,7 +858,7 @@ export class Lab {
         .filter((p) => courses.some((c) => c.id === p.course && c.branch === p.branch))
         .map((p): Row => ({ ...p, body: JSON.parse(p.body) })),
       jobs: this.all(
-        'SELECT id,course,branch,task,agent,status,started,detail FROM jobs ORDER BY rowid DESC LIMIT 120',
+        'SELECT j.id,course,branch,task,agent,status,started,detail,l.session,l.thread FROM jobs j LEFT JOIN lesson_turns l ON l.id=j.id ORDER BY j.rowid DESC LIMIT 120',
       ).filter((j) => courses.some((c) => c.id === j.course && c.branch === j.branch)),
     }
   }

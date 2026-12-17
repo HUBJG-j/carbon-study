@@ -1,3 +1,52 @@
+.mode-list {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.mode-list > button {
+  display: flex;
+  justify-content: start;
+  text-align: left;
+  gap: 14px;
+  border-radius: 15px;
+  padding: 15px;
+  border: 1px solid var(--line);
+  width: 100%;
+  background: white;
+}
+.mode-list > button:hover,
+.mode-list > button.lead-choice {
+  border-color: #bcd5c1;
+  background: #f2f7ee;
+}
+.mode-list > button:hover {
+  box-shadow: 0 4px 12px #2440320b;
+}
+.mode-list > button > span {
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  height: 42px;
+  background: #f1f4ed;
+  color: var(--green);
+  border-radius: 13px;
+}
+.mode-list > button.lead-choice > span {
+  background: var(--green);
+  color: white;
+}
+.mode-list > button > svg {
+  margin-left: auto;
+  color: var(--muted);
+}
+.mode-list b {
+  display: block;
+  font-size: 16px;
+  margin-bottom: 3px;
+}
+.mode-list small {
+  display: block;
+}
 .scrim,
 .navscrim {
   position: fixed;

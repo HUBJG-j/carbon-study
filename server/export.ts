@@ -3,6 +3,8 @@ import path from 'node:path'
 import { Lab, now, uid, type Row } from './core.ts'
 import { visible, currentMemory } from './tools.ts'
 import type { Course } from '../shared.ts'
+import { graph, events } from './flow.ts'
+import { kindTitles, teacherTag } from '../lesson.ts'
 
 // Export one visible route, never an unrelated branch, access grant or provider configuration.
 export function exportRoute(d: Lab, c: Course) {
@@ -15,6 +17,7 @@ export function exportRoute(d: Lab, c: Course) {
   const { branches, entries, ...state } = c
   return {
     schema: 'cml.route/1',
+    flow: graph(d, c),
     generated: now(),
     route: branches.find((b) => b.id === c.branch),
     state: { ...state, positions: d.positions(c) },
@@ -86,7 +89,28 @@ export function teachingNotes(d: Lab, c: Course) {
     for (const r of cites)
       sections.push('- [' + r.cite + '] ' + r.name + ' · ' + r.loc + ' · ' + r.version + '#' + r.ord)
   }
-  return sections.join('\n\n') + '\n'
+  for (const n of events(d, c)) {
+    sections.push(
+      '### ' +
+        kindTitles[n.kind] +
+        ' · ' +
+        n.at +
+        ' · ' +
+        (n.thread === 'main' ? '主讲' : '旁支') +
+        ' ' +
+        teacherTag(n.teacher),
+      '节点 ' + n.id + ' · 场次 ' + n.session + (n.parent ? ' · 来自 ' + n.parent : ''),
+      (n.exercise ? n.exercise.no + ' · ' : '') + n.text,
+      ...(n.exercise?.choices || []),
+      n.grade
+        ? '得分 ' + n.grade.score + '/' + n.grade.max + ' · ' + n.grade.cause + ' · ' + n.grade.expected
+        : '',
+      n.image ? '课堂图片 SHA-256：' + n.image : '',
+      n.next ? '下一步：' + n.next : '',
+      ...(n.metrics || []).map((m) => m.label + ' ' + m.percent + '% · ' + m.evidence),
+    )
+  }
+  return sections.filter(Boolean).join('\n\n') + '\n'
 }
 export function saveRouteCopies(d: Lab, c: Course) {
   const label = c.id + '-' + c.head

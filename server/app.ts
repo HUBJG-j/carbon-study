@@ -31,6 +31,8 @@ import { dayKey } from '../shared.ts'
 import { lookupTail, privateAccess } from './network.ts'
 import { saveRouteCopies, exportRoute, teachingNotes } from './export.ts'
 import { earlyDigest } from './bootstrap.ts'
+import { courseGuard, graph, events } from './flow.ts'
+import { photo, uploadPhoto, confirmPhotoText } from './photos.ts'
 
 const arg = (a: any) => a as Row
 const zipJSON = promisify(gzip)
@@ -254,7 +256,7 @@ export async function createApp(cfg: Config) {
     if (typeof payload !== 'string' || payload.length < 4096 || res.statusCode !== 200) return payload
     const route = r.routeOptions.url || ''
     if (
-      !/^\/api\/(state|history\/|parts\/|checkpoint\/|library\/search|search$|teach\/preview|note\/|material\/compare|session$|action$)/.test(
+      !/^\/api\/(state|history\/|parts\/|checkpoint\/|library\/search|search$|teach\/preview|note\/|material\/compare|session$|action$|classroom\/view|flow\/)/.test(
         route,
       )
     )
@@ -276,7 +278,7 @@ export async function createApp(cfg: Config) {
       .header('Content-Length', buf.length)
     return buf
   })
-  app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: '1.1.0' }))
+  app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: '2.0.0' }))
   app.post('/api/local-stop', async (r) => {
     owner(r)
     check(halt && r.headers['x-cml-stop'] === halt, '未授权的停止操作', 403)
@@ -396,6 +398,11 @@ export async function createApp(cfg: Config) {
   })
   app.get('/api/checkpoint/:course/:id', async (r) => {
     const { course, id } = arg(r.params)
+    check(
+      visible(d, d.course(course)).some((cp) => cp.id === id),
+      '此节点不在当前路线',
+      403,
+    )
     const state = d.body(id, course)
     return { state, memories: d.memories(state) }
   })
@@ -533,6 +540,39 @@ export async function createApp(cfg: Config) {
           encodeURIComponent(name).replaceAll("'", '%27'),
       )
     return res.sendFile(path.basename(file), path.dirname(file), { cacheControl: false, acceptRanges: true })
+  })
+  app.get('/api/classroom/options', async () => teach.classroom.options())
+  app.post('/api/classroom/view', async (r) => {
+    const a = arg(r.body)
+    const view = teach.classroom.view(a)
+    if (view.session && a.since === view.head) {
+      const { head, branch, session, drafts, jobs, authorized } = view
+      return { unchanged: true, head, branch, session, drafts, jobs, authorized }
+    }
+    return view
+  })
+  app.post('/api/classroom/locate', async (r) => {
+    const a = arg(r.body),
+      c = courseGuard(d, a)
+    const source = events(d, c).find((n) => n.id === a.node)
+    check(source, '本路线没有对应的课堂原文', 404)
+    return { session: source.session, focus: source.id }
+  })
+  app.post('/api/classroom/drafts', async (r) => teach.classroom.draftHistory(arg(r.body)))
+  app.post('/api/classroom/action', async (r) => teach.classroom.action(arg(r.body)))
+  app.post('/api/classroom/photo', async (r) => {
+    lib.room(5 * 1024 * 1024)
+    return uploadPhoto(d, arg(r.body))
+  })
+  app.post('/api/classroom/photo-text', async (r) => confirmPhotoText(d, arg(r.body)))
+  app.get('/api/classroom/photo/:course/:branch/:session/:hash', async (r, res) => {
+    const a = arg(r.params),
+      c = courseGuard(d, a)
+    return res.type('image/png').send(photo(d, c, a.session, a.hash).bytes)
+  })
+  app.get('/api/flow/:course', async (r) => {
+    const c = courseGuard(d, { course: arg(r.params).course, branch: arg(r.query).branch })
+    return graph(d, c)
   })
   app.post('/api/teach/preview', async (r) => {
     const a = arg(r.body),

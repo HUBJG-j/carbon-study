@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { backup as sqlBackup, DatabaseSync } from 'node:sqlite'
-import { Lab, check, dbName, now, runtime, uid, Problem, type Row } from './core.ts'
+import { Lab, check, dbName, now, runtime, uid, Problem, hash, type Row } from './core.ts'
 import { Vault } from './vault.ts'
 import { dayKey } from '../shared.ts'
 
@@ -43,6 +43,10 @@ export async function fileHash(file: string) {
 }
 function counts(db: DatabaseSync) {
   const names = ['branches', 'checkpoints', 'courses', 'jobs', 'memory', 'versions', 'parts']
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lesson_events'").get())
+    names.push('lesson_events', 'lesson_turns', 'lesson_drafts', 'lesson_media')
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lesson_draft_history'").get())
+    names.push('lesson_draft_history')
   return Object.fromEntries(
     names.map((n) => [n, Number(db.prepare('SELECT COUNT(*) AS n FROM ' + n).get()!.n)]),
   )
@@ -96,8 +100,59 @@ export async function verifyRestore(folder: string) {
         .all()
         .map((e) => [e.id, e.course]),
     )
+    const classroom = new Map<string, string>()
+    const draftHistory = new Map<string, string>()
+    if (m.counts.lesson_events != null) {
+      const images = new Set<string>()
+      for (const item of db.prepare('SELECT hash,data FROM lesson_media').iterate()) {
+        check(item.hash === hash(item.data as Uint8Array), '课堂图片哈希校验失败')
+        images.add(String(item.hash))
+      }
+      for (const row of db
+        .prepare('SELECT id,course,prev,body FROM lesson_events ORDER BY rowid')
+        .iterate()) {
+        const n = JSON.parse(String(row.body))
+        check(
+          n.id === row.id && (!row.prev || classroom.get(String(row.prev)) === row.course),
+          '课堂事件链不完整',
+        )
+        check(n.kind === 'open' || classroom.get(n.session) === row.course, '课堂场次不完整')
+        check(!n.parent || classroom.get(n.parent) === row.course, '课堂父节点不完整')
+        check(!n.image || images.has(n.image), '课堂图片丢失')
+        classroom.set(String(row.id), String(row.course))
+      }
+      if (m.counts.lesson_draft_history != null)
+        for (const row of db.prepare('SELECT * FROM lesson_draft_history ORDER BY rowid').iterate()) {
+          const draft = JSON.parse(String(row.body))
+          check(
+            draft.version === row.version && classroom.get(String(row.session)) === row.course,
+            '草稿所属课堂不完整',
+          )
+          check(!row.prev || draftHistory.get(String(row.prev)) === row.course, '草稿版本链不完整')
+          check(!draft.image || images.has(draft.image), '历史草稿缺少图片')
+          draftHistory.set(String(row.version), String(row.course))
+        }
+      for (const row of db.prepare('SELECT body FROM lesson_drafts').iterate()) {
+        const draft = JSON.parse(String(row.body))
+        check(!draft.image || images.has(draft.image), '作答草稿缺少图片')
+        check(m.counts.lesson_draft_history == null || draftHistory.has(draft.version), '草稿版本指针不完整')
+      }
+      check(
+        !db
+          .prepare(
+            'SELECT 1 FROM lesson_turns l LEFT JOIN jobs j ON j.id=l.id LEFT JOIN lesson_events e ON e.id=l.session WHERE j.id IS NULL OR e.id IS NULL OR e.course<>j.course LIMIT 1',
+          )
+          .get(),
+        '课堂轮次与任务不对应',
+      )
+    }
     for (const cp of db.prepare('SELECT course,body FROM checkpoints').iterate()) {
       const body = JSON.parse(inflateRawSync(cp.body as Uint8Array).toString('utf8'))
+      check(!body.lessonTail || classroom.get(body.lessonTail) === cp.course, '存档指向缺失的课堂记录')
+      check(
+        (body.lessonDrafts || []).every((version: string) => draftHistory.get(version) === cp.course),
+        '存档指向缺失的草稿',
+      )
       check(
         Array.isArray(body.entries) && body.entries.every((id: string) => memories.get(id) === cp.course),
         '存档指向缺失的学习记忆',
@@ -141,8 +196,11 @@ export async function makeStage(d: Lab, stage: string) {
     revision = 0
   try {
     snapshot.exec(
-      "PRAGMA journal_mode=DELETE; DELETE FROM grants; DELETE FROM invocations; DELETE FROM kv WHERE k IN ('providers','pair','backupState','backupEnabled','lastRecovery','recoveryReport','lastDevicePair','accessVersion'); UPDATE jobs SET status='review',detail='备份时尚未完成，请核对原端；不会重派' WHERE status IN ('running','submitting'); VACUUM;",
+      "PRAGMA journal_mode=DELETE; DELETE FROM grants; DELETE FROM invocations; DELETE FROM kv WHERE k LIKE 'lesson-allow:%' OR k IN ('providers','pair','backupState','backupEnabled','lastRecovery','recoveryReport','lastDevicePair','accessVersion'); UPDATE jobs SET status='review',detail='备份时尚未完成，请核对原端；不会重派' WHERE status IN ('running','submitting'); VACUUM;",
     )
+    // A host session can grow beyond this encrypted snapshot. Keep its receipt
+    // for auditing, but never resume it (or retrieve a later reply) after restore.
+    snapshot.exec("INSERT OR REPLACE INTO kv(k,v) SELECT 'detached-turn:'||id,'true' FROM jobs")
     const timerRow = snapshot.prepare("SELECT v FROM kv WHERE k='studyTimer'").get()
     if (timerRow) {
       const timer = JSON.parse(String(timerRow.v))

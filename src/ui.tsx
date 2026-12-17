@@ -59,6 +59,7 @@ export type Hist = {
   branch?: string
 }
 export type DialogState = { type: string; course?: string; task?: string; [key: string]: any }
+export type RoomLink = { course: string; branch: string; session?: string; focus?: string; task?: string }
 export type UI = {
   reading: { current: Item | null }
   data: Data
@@ -71,6 +72,7 @@ export type UI = {
   refresh: () => Promise<Data | undefined>
   go: (...parts: string[]) => void
   ask: () => void
+  lead: (link: RoomLink | null) => void
 }
 export const Space = createContext<UI>(null!)
 export const useLab = () => useContext(Space)
@@ -100,6 +102,7 @@ export const titles: Record<string, string> = {
   settings: '设置',
   task: '学习任务',
   reader: '资料阅读',
+  flow: '课程流程图',
 }
 export const icons = {
   today: Sun,
