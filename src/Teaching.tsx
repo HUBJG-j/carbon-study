@@ -1,0 +1,439 @@
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import {
+  Sparkles,
+  X,
+  ChevronRight,
+  Send,
+  BookOpen,
+  Paperclip,
+  Loader2,
+  Copy,
+  History,
+  CornerDownRight,
+  FileText,
+  RotateCw,
+} from 'lucide-react'
+import {
+  useLab,
+  useBusy,
+  useHistory,
+  api,
+  SelectCourse,
+  SelectTask,
+  Empty,
+  Modal,
+  Submit,
+  when,
+  type Item,
+} from './ui.tsx'
+import { teacherName } from './Archive.tsx'
+const Rich = lazy(() => import('./Markdown.tsx'))
+const tools = [
+  { id: 'codex', label: 'Codex' },
+  { id: 'antigravity', label: 'Antigravity' },
+  { id: 'dsh', label: 'DSH' },
+]
+export function Teaching({ close }: { close: () => void }) {
+  const { data, course, route, go, open, refresh, notice } = useLab()
+  const [cid, select] = useState(course?.id || '')
+  const c = data.courses.find((c) => c.id === cid) || data.courses[0]
+  const [task, setTask] = useState(
+    route[0] === 'task'
+      ? route[2]
+      : route[0] === 'reader'
+        ? route[4] || c?.materials.find((m) => m.versions.includes(route[2]))?.task || ''
+        : '',
+  )
+  const [agent, choose] = useState(''),
+    [input, set] = useState(''),
+    [fresh, reset] = useState(false),
+    [check, review] = useState<Item | null>(null)
+  const [health, healthSet] = useState<Item>({})
+  const [manual, setManual] = useState(false)
+  const [picked, pick] = useState<string[]>(route[0] === 'reader' ? [route[2]] : [])
+  const [details, expand] = useState(false),
+    { busy, run } = useBusy(),
+    h = useHistory(c)
+  const scroll = useRef<HTMLDivElement>(null)
+  const agents = [...tools, ...data.providers]
+  const name = (s: string) =>
+    s === 'manual' ? '手动导入' : agents.find((a) => a.id === s)?.label || teacherName(s)
+  const chats = h.memories.filter((m) => m.layer === '原始' && (!task || m.task === task))
+  const recent = data.jobs.find((j) => j.branch === c?.branch)
+  const isWorking = ['running', 'submitting'].includes(recent?.status)
+  const missing = !!task && !c?.tasks.some((t) => t.id === task)
+  const drafts = data.proposals.filter((p) => p.branch === c?.branch)
+  useEffect(() => {
+    let valid = true
+    void api('teach/health')
+      .then((s) => {
+        if (valid) healthSet(s)
+      })
+      .catch(() => {})
+    return () => {
+      valid = false
+    }
+  }, [])
+  useEffect(() => {
+    const div = scroll.current
+    if (div) div.scrollTop = div.scrollHeight
+  }, [chats.length, task, details, isWorking, cid])
+  useEffect(() => {
+    function onEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !check && !manual) close()
+    }
+    window.addEventListener('keydown', onEsc)
+    return () => window.removeEventListener('keydown', onEsc)
+  }, [check, manual])
+  useEffect(() => {
+    if (missing) setTask('')
+    pick((prev) => prev.filter((v) => c?.materials.some((m) => m.versions.includes(v))))
+  }, [c?.branch, c?.head])
+  async function prepare(copy = false) {
+    if (!c) return
+    const question = input.trim() || '请从上次学习结束的地方继续。'
+    const ctx = await api('teach/preview', { course: c.id, task, question, materials: picked })
+    if (copy) {
+      await navigator.clipboard.writeText(
+        '请根据以下档案继续教学：\n' + JSON.stringify(ctx, null, 2) + '\n学生问题：' + question,
+      )
+      notice('问题与上下文已复制，未调用任何助手')
+      return
+    }
+    review({
+      ...ctx,
+      question,
+      head: c.head,
+      branch: c.branch,
+      course: c.id,
+      materials: [...picked],
+      task,
+      agent,
+      newThread: fresh,
+    })
+  }
+  return (
+    <aside className="tutor" role="complementary" aria-label="教学助手">
+      <div className="tutorhead row">
+        <h2>
+          <Sparkles />
+          教学助手
+        </h2>
+        <button className="icon" aria-label="收起教学助手" onClick={close}>
+          <X />
+        </button>
+      </div>
+      {!c ? (
+        <Empty
+          title="先建一门课程"
+          detail="教学进度和记忆会跟着课程保存。"
+          action={
+            <button
+              className="primary"
+              onClick={() => {
+                close()
+                open('course')
+              }}
+            >
+              新建课程
+            </button>
+          }
+        />
+      ) : (
+        <>
+          <div className="tutorpicker">
+            <div className="two">
+              <SelectCourse
+                id={c.id}
+                onChange={(id) => {
+                  select(id)
+                  setTask('')
+                  pick([])
+                  review(null)
+                }}
+              />
+              <SelectTask course={c} id={task} onChange={setTask} />
+            </div>
+            <div className="row">
+              <select value={agent} aria-label="选择教学助手" onChange={(e) => choose(e.target.value)}>
+                <option value="">选择教学助手</option>
+                {agents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label}
+                    {health[a.id]?.disabled ? ' · 服务停用' : ''}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="textbtn"
+                onClick={() => {
+                  close()
+                  go('archive', c.id)
+                }}
+              >
+                <History />
+                {c.branches.find((b) => b.id === c.branch)?.label}
+              </button>
+            </div>
+            {health[agent] && !health[agent].ready && (
+              <div className="row">
+                <small>{health[agent].label}</small>
+                <button
+                  className="textbtn"
+                  onClick={() => run(async () => healthSet(await api('teach/health')))}
+                >
+                  重新检查
+                </button>
+              </div>
+            )}
+          </div>
+          <div ref={scroll} className="chatstream">
+            {!chats.length && (
+              <Empty
+                icon={<BookOpen size={32} />}
+                title="想从哪里开始？"
+                detail="选择一位助手，接着这门课的进度学习。只有确认发送时才会调用。"
+                action={
+                  <button
+                    className="secondary"
+                    onClick={() => set('请根据我最近的记录，从上次没弄懂的地方接着讲。')}
+                  >
+                    从上次继续
+                  </button>
+                }
+              />
+            )}
+            {chats.map((m) => (
+              <article key={m.id} className={'chat ' + m.role}>
+                <div className="row">
+                  <b>{m.role === 'user' ? '我' : name(m.agent || '')}</b>
+                  <small>{when(m.at)}</small>
+                </div>
+                {m.role === 'user' ? (
+                  <div className="pre">{m.text}</div>
+                ) : (
+                  <Suspense fallback={<div className="pre">{m.text}</div>}>
+                    <Rich text={m.text} />
+                  </Suspense>
+                )}
+                {h.citations[m.id]?.length > 0 && (
+                  <div className="citations">
+                    <small>本轮提供的原文</small>
+                    {h.citations[m.id].map((r) => (
+                      <button
+                        className="textbtn"
+                        key={r.cite}
+                        disabled={!data.versions[r.version]}
+                        onClick={() => {
+                          go('reader', c.id, r.version, String(r.ord), task)
+                          if (innerWidth < 900) close()
+                        }}
+                      >
+                        <FileText />
+                        {r.cite} · {r.name} · {r.loc}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </article>
+            ))}
+            {isWorking && (
+              <div className="info inline">
+                <Loader2 className="spin" />
+                {name(recent!.agent)} · {recent!.detail}
+              </div>
+            )}
+            {recent?.status === 'review' && (
+              <div className="warning">
+                <b>{name(recent.agent)} · 请核对原端</b>
+                <p>{recent.detail}</p>
+                <button
+                  className="quiet"
+                  onClick={() =>
+                    run(async () => {
+                      await api('teach/status', { id: recent.id })
+                      await refresh()
+                    })
+                  }
+                >
+                  <RotateCw />
+                  仅查询原任务
+                </button>
+              </div>
+            )}
+            {drafts.map((p) => (
+              <div className="note" key={p.id}>
+                一份待确认的{p.kind === 'update_plan' ? '排程' : '进度'}建议
+                <button
+                  className="quiet"
+                  onClick={() => {
+                    close()
+                    open('proposal', { p })
+                  }}
+                >
+                  查看
+                  <ChevronRight />
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="composer">
+            {details && (
+              <div className="materials-select">
+                <label className="checkbox">
+                  <input type="checkbox" checked={fresh} onChange={(e) => reset(e.target.checked)} />
+                  新开会话，仍使用当前课程档案
+                </label>
+                <div className="mt12">
+                  <small>本轮附带的资料片段（最多 6 份）</small>
+                </div>
+                {!c.materials.length && <p>课程还没有资料。</p>}
+                {c.materials.map((m) => {
+                  const v = m.versions.at(-1)!
+                  return (
+                    <label className="checkbox" key={m.id}>
+                      <input
+                        type="checkbox"
+                        checked={picked.includes(v)}
+                        disabled={!picked.includes(v) && picked.length >= 6}
+                        onChange={(e) =>
+                          pick(e.target.checked ? [...picked, v] : picked.filter((id) => id !== v))
+                        }
+                      />
+                      {m.name}
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+            <textarea
+              aria-label="向助手提问"
+              rows={3}
+              value={input}
+              onChange={(e) => set(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && input.trim() && agent && !isWorking)
+                  void run(() => prepare())
+              }}
+              placeholder="写下问题，或让助手从上次继续…"
+            />
+            <div className="row">
+              <div className="inline">
+                <button className="quiet" onClick={() => expand(!details)}>
+                  <Paperclip />
+                  资料 {picked.length || ''}
+                </button>
+                <button
+                  className="icon"
+                  title="手动复制当前上下文"
+                  aria-label="手动复制上下文"
+                  onClick={() => run(() => prepare(true))}
+                >
+                  <Copy />
+                </button>
+                <button
+                  className="icon"
+                  title="粘贴外部答复"
+                  aria-label="粘贴外部答复"
+                  onClick={() => setManual(true)}
+                >
+                  <CornerDownRight />
+                </button>
+              </div>
+              <button
+                className="primary"
+                disabled={!agent || busy || isWorking || !input.trim() || health[agent]?.disabled}
+                onClick={() => run(() => prepare())}
+              >
+                <Send />
+                预览发送
+              </button>
+            </div>
+          </div>
+          {manual && (
+            <Modal title="保存外部教学记录" close={() => setManual(false)}>
+              <Submit
+                submit="保存到当前路线"
+                cancel={() => setManual(false)}
+                onSave={async (fd) => {
+                  await api('teach/manual', {
+                    course: c.id,
+                    branch: c.branch,
+                    head: c.head,
+                    task,
+                    agent: 'manual',
+                    question: fd.get('question'),
+                    response: fd.get('response'),
+                    next: fd.get('next'),
+                  })
+                  await refresh()
+                  setManual(false)
+                  set('')
+                  notice('已保存教学记录，未调用模型')
+                }}
+              >
+                <label>
+                  我的问题
+                  <textarea required name="question" rows={2} defaultValue={input} />
+                </label>
+                <label>
+                  助手答复
+                  <textarea required name="response" rows={6} placeholder="粘贴你从其他助手获得的答复" />
+                </label>
+                <label>
+                  下次怎么继续 <small>可选</small>
+                  <textarea name="next" rows={2} />
+                </label>
+              </Submit>
+            </Modal>
+          )}
+          {check && (
+            <Modal title={'发送给 ' + name(check.agent) + '？'} close={() => review(null)}>
+              <div className="fields">
+                <p>
+                  将提交当前课程档案和你选中的资料片段。助手可能使用其在线服务及已有工具权限，不自动切换到其他端。
+                </p>
+                <div className="note">{check.question}</div>
+                <div className="inline wrap">
+                  <span className="tag">{check.info.shown} 条记忆</span>
+                  <span className="tag">{check.refs.length} 个原文片段</span>
+                  <span className="tag">{check.newThread ? '新会话' : '优先接续'}</span>
+                </div>
+                <details>
+                  <summary>查看即将分享的课程数据</summary>
+                  <pre className="payload">
+                    {JSON.stringify({ archive: check.info, refs: check.refs }, null, 2)}
+                  </pre>
+                </details>
+                {check.head !== c.head && <div className="warning">课程进度发生变化，请返回重新预览。</div>}
+              </div>
+              <div className="dialog-buttons">
+                <div className="spacer" />
+                <button className="secondary" onClick={() => review(null)}>
+                  取消
+                </button>
+                <button
+                  className="primary"
+                  disabled={busy || check.head !== c.head}
+                  onClick={() =>
+                    run(async () => {
+                      const { info, refs, ...send } = check
+                      await api('teach', { ...send, confirm: true })
+                      review(null)
+                      set('')
+                      reset(false)
+                      expand(false)
+                      await refresh()
+                    })
+                  }
+                >
+                  确认发送
+                </button>
+              </div>
+            </Modal>
+          )}
+        </>
+      )}
+    </aside>
+  )
+}

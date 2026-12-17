@@ -1,0 +1,4 @@
+{
+ "id":"/","name":"碳基小模型训练台 · Carbon Model Lab","short_name":"CML","lang":"zh-CN","start_url":"/","scope":"/","display":"standalone","background_color":"#faf9f6","theme_color":"#275d4d",
+ "icons":[{"src":"/cml-192.png","type":"image/png","sizes":"192x192"},{"src":"/cml-512.png","type":"image/png","sizes":"512x512"},{"src":"/mark.svg","type":"image/svg+xml","sizes":"any"}]
+}

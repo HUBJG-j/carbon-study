@@ -1,0 +1,598 @@
+import { createRoot } from 'react-dom/client'
+import { useState, useRef, useEffect, useCallback } from 'react'
+import {
+  PanelLeft,
+  Menu,
+  Search,
+  Plus,
+  ArrowRight,
+  ChevronRight,
+  Sparkles,
+  HardDrive,
+  WifiOff,
+  Loader2,
+  X,
+  History,
+  MoreHorizontal,
+  FileText,
+} from 'lucide-react'
+import { sizeLabel } from '../shared.ts'
+import {
+  Space,
+  useLab,
+  Modal,
+  Submit,
+  api,
+  icons,
+  titles,
+  Tag,
+  type Data,
+  type DialogState,
+  type Item,
+  type UI,
+} from './ui.tsx'
+import { Dashboard, BudgetForm, DraftForm, Planner, Stats } from './Dashboard.tsx'
+import { Courses, CourseForm, TaskForm, Lesson, LogForm } from './Courses.tsx'
+import { LibraryPage, MaterialForm, UploadForm, CorrectForm, Reader } from './Materials.tsx'
+import { ArchivePage, ArchiveForm } from './Archive.tsx'
+import { Settings, SetupForm } from './Settings.tsx'
+import { Teaching } from './Teaching.tsx'
+import './style.css'
+import './components.css'
+
+function locationParts() {
+  const sections = location.hash.slice(1).split('/').map(decodeURIComponent)
+  return Object.hasOwn(titles, sections[0]) ? sections : ['today']
+}
+function Pairing({ onReady }: { onReady: () => void }) {
+  const [err, error] = useState(''),
+    [busy, work] = useState(false)
+  return (
+    <main className="launch">
+      <img src="/mark.svg" width={58} alt="CML" />
+      <h1>连接到你的训练台</h1>
+      <p>在已配对的电脑打开「设置 → 手机连接」，输入电脑上生成的 8 位配对码。</p>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault()
+          work(true)
+          try {
+            const r = await api('session', { code: new FormData(e.currentTarget).get('code') })
+            if (r.ok) onReady()
+            else error('请输入配对码')
+          } catch (e) {
+            error((e as Error).message)
+          } finally {
+            work(false)
+          }
+        }}
+      >
+        <input
+          name="code"
+          placeholder="8 位配对码"
+          inputMode="numeric"
+          pattern="[0-9]{8}"
+          autoComplete="one-time-code"
+          maxLength={8}
+          required
+        />
+        {err && <p className="red">{err}</p>}
+        <button className="primary full" disabled={busy}>
+          配对并打开
+          <ArrowRight />
+        </button>
+      </form>
+    </main>
+  )
+}
+function SearchBox() {
+  const { data, go, close } = useLab()
+  const [q, set] = useState('')
+  const list = data.courses
+    .flatMap((c) => [
+      { title: c.title, detail: '课程', path: ['courses', c.id] },
+      ...c.tasks.map((t) => ({
+        title: t.title,
+        detail: c.title + ' · ' + (t.chapter || '训练任务'),
+        path: ['task', c.id, t.id],
+      })),
+      ...c.materials.map((m) => ({
+        title: m.name,
+        detail: c.title + ' · 资料',
+        path: ['reader', c.id, m.versions.at(-1)!],
+      })),
+    ])
+    .filter((i) => (i.title + i.detail).toLowerCase().includes(q.trim().toLowerCase()))
+    .slice(0, 30)
+  return (
+    <Modal title="搜索训练台" close={close}>
+      <div className="searchinput">
+        <Search />
+        <input
+          data-first
+          placeholder="课程、章节、任务或资料名称"
+          value={q}
+          onChange={(e) => set(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && list.length) {
+              go(...list[0].path)
+              close()
+            }
+          }}
+        />
+      </div>
+      <div className="searchmatches">
+        {list.map((i) => (
+          <button
+            className="line row full"
+            key={i.path.join('/')}
+            onClick={() => {
+              go(...i.path)
+              close()
+            }}
+          >
+            <div>
+              <b>{i.title}</b>
+              <small>{i.detail}</small>
+            </div>
+            <ChevronRight />
+          </button>
+        ))}
+        {!list.length && <p className="mt">没有匹配的课程、任务或资料。</p>}
+      </div>
+      <div className="row mt">
+        <button
+          className="textbtn"
+          onClick={() => {
+            go('library')
+            close()
+          }}
+        >
+          <FileText />
+          检索资料正文
+        </button>
+        <button
+          className="textbtn"
+          onClick={() => {
+            go('archive')
+            close()
+          }}
+        >
+          <History />
+          查找学习记忆
+        </button>
+      </div>
+    </Modal>
+  )
+}
+function Confirm({ x }: { x: DialogState }) {
+  const { act, go, close } = useLab()
+  return (
+    <Modal close={close} title={x.title}>
+      <Submit
+        submit="确认"
+        danger={!!x.a?.op.match(/remove|unlink|archive/) || x.danger}
+        onSave={async () => {
+          if (x.cb) await x.cb()
+          else await act({ ...x.a, confirm: true }, '已更新')
+          close()
+          if (x.to) go(...x.to)
+        }}
+      >
+        <p>{x.message}</p>
+      </Submit>
+    </Modal>
+  )
+}
+function Proposal({ p }: { p: Item }) {
+  const { data, act, close } = useLab(),
+    c = data.courses.find((c) => c.id === p.course)
+  const [confirm, setConfirm] = useState(false)
+  if (!c) return null
+  const change = c.head !== p.head,
+    pro = p.body
+  return (
+    <Modal title="核对助手建议" close={close}>
+      <Submit
+        submit="确认采纳"
+        disabled={change && !confirm}
+        extra={
+          <button
+            className="quiet red"
+            type="button"
+            onClick={async () => {
+              await act({ op: 'proposal', id: p.id, accept: false }, '已忽略草案')
+              close()
+            }}
+          >
+            忽略
+          </button>
+        }
+        onSave={async () => {
+          await act({ op: 'proposal', id: p.id, accept: true, reconfirmed: confirm }, '已应用建议')
+          close()
+        }}
+      >
+        <Tag c={c} />
+        {p.kind === 'update_progress' ? (
+          <div className="note">
+            {c.tasks.find((t) => t.id === pro.task)?.title} · 完成量 {pro.credit} 分钟，实际 {pro.minutes}{' '}
+            分钟 {pro.mastery != null ? '，掌握 ' + pro.mastery + '%' : ''}
+            <p>{pro.detail}</p>
+          </div>
+        ) : (
+          <>
+            <p>以下安排将替换该课程现有计划，包含锁定安排。其他课程不变。</p>
+            <div className="boxlist">
+              {pro.slots.map((s: Item, i: number) => (
+                <div className="row" key={i}>
+                  <span>{c.tasks.find((t) => t.id === s.task)?.title}</span>
+                  <small>
+                    {s.day} · {s.minutes} 分钟
+                  </small>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+        {change && (
+          <label className="checkbox">
+            <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
+            生成建议后进度有变化，我已重新核对。
+          </label>
+        )}
+      </Submit>
+    </Modal>
+  )
+}
+function Dialogs({ x }: { x: DialogState }) {
+  switch (x.type) {
+    case 'course':
+      return <CourseForm x={x} />
+    case 'task':
+      return <TaskForm x={x} />
+    case 'log':
+      return <LogForm x={x} />
+    case 'upload':
+      return <UploadForm x={x} />
+    case 'material':
+      return <MaterialForm x={x} />
+    case 'correct':
+      return <CorrectForm x={x} />
+    case 'budget':
+      return <BudgetForm />
+    case 'draft':
+      return <DraftForm x={x} />
+    case 'confirm':
+      return <Confirm x={x} />
+    case 'search':
+      return <SearchBox />
+    case 'proposal':
+      return <Proposal p={x.p} />
+    case 'memory':
+    case 'fork':
+    case 'savepoint':
+    case 'compare':
+      return <ArchiveForm x={x} />
+    case 'backup':
+    case 'grant':
+    case 'provider':
+      return <SetupForm x={x} />
+    default:
+      return null
+  }
+}
+function App() {
+  const [data, setData] = useState<Data>(),
+    [route, setRoute] = useState(locationParts),
+    [modal, setModal] = useState<DialogState | null>(null)
+  const [message, setMessage] = useState(''),
+    [offline, setOffline] = useState(''),
+    [pair, setPair] = useState(false),
+    [tutor, teach] = useState(false)
+  const [mobile, menu] = useState(false),
+    [collapse, hide] = useState(localStorage.getItem('cml-collapsed') === '1')
+  const timer = useRef<number>(0),
+    serial = useRef(0),
+    ready = useRef(false)
+  const baseRevision = useRef<number | undefined>(undefined)
+  baseRevision.current = data?.revision
+  const notice = useCallback((s: string) => {
+    setMessage(s)
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setMessage(''), 4700)
+  }, [])
+  const refresh = useCallback(async () => {
+    const id = ++serial.current
+    try {
+      const d = await api<Data>('state')
+      if (id === serial.current) {
+        setData(d)
+        ready.current = true
+        setOffline('')
+      }
+      return d
+    } catch (e) {
+      if (id !== serial.current) return
+      const msg = (e as Error).message
+      if (msg.includes('设备尚未配对')) {
+        setData(undefined)
+        setPair(true)
+        ready.current = false
+      } else setOffline('电脑端暂时无法连接，新的操作尚未保存。')
+    }
+  }, [])
+  const boot = useCallback(async () => {
+    try {
+      const auth = await api('session', {})
+      if (!auth.ok) {
+        setPair(true)
+        return
+      }
+      setPair(false)
+      await refresh()
+    } catch (e) {
+      setOffline((e as Error).message || '无法连接服务')
+    }
+  }, [refresh])
+  const go = useCallback((...parts: string[]) => {
+    const dest = '#' + parts.filter(Boolean).map(encodeURIComponent).join('/')
+    if (dest === location.hash) setRoute(locationParts())
+    else location.hash = dest
+    menu(false)
+  }, [])
+  const open = useCallback((type: string, x: Item = {}) => {
+    setModal({ type, openedRevision: baseRevision.current, ...x })
+    menu(false)
+  }, [])
+  const close = useCallback(() => setModal(null), [])
+  useEffect(() => {
+    void boot()
+    const to = () => {
+      setRoute(locationParts())
+      setModal(null)
+      menu(false)
+      window.scrollTo({ top: 0 })
+    }
+    const focus = () => {
+      if (ready.current && !document.hidden) void refresh()
+    }
+    const error = (e: PromiseRejectionEvent) => {
+      e.preventDefault()
+      notice(e.reason?.message || '未保存，请重试')
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') menu(false)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        if (!document.querySelector('.dialog')) open('search')
+      }
+    }
+    window.addEventListener('keydown', key)
+    window.addEventListener('hashchange', to)
+    window.addEventListener('unhandledrejection', error)
+    document.addEventListener('visibilitychange', focus)
+    window.addEventListener('online', focus)
+    return () => {
+      window.removeEventListener('keydown', key)
+      window.removeEventListener('hashchange', to)
+      window.removeEventListener('unhandledrejection', error)
+      document.removeEventListener('visibilitychange', focus)
+      window.removeEventListener('online', focus)
+    }
+  }, [])
+  const busy =
+    data &&
+    (Object.values(data.versions).some((v) => ['processing', 'queued'].includes(v.status)) ||
+      data.jobs.some((j) => ['running', 'submitting'].includes(j.status)) ||
+      data.backup.busy)
+  useEffect(() => {
+    if (!data) return
+    const t = window.setInterval(
+      () => {
+        if (!document.hidden) void refresh()
+      },
+      busy ? 2100 : 12000,
+    )
+    return () => clearInterval(t)
+  }, [!!busy, !!data])
+  if (pair) return <Pairing onReady={() => void boot()} />
+  if (!data)
+    return (
+      <main className="launch">
+        <img width={52} src="/mark.svg" alt="CML" />
+        <h1>碳基小模型训练台</h1>
+        {offline ? (
+          <>
+            <p>{offline}</p>
+            <button className="secondary" onClick={() => void boot()}>
+              重新连接
+            </button>
+          </>
+        ) : (
+          <p>
+            <Loader2 className="spin" /> 正在打开本机主库…
+          </p>
+        )}
+      </main>
+    )
+  const course = data.courses.find((c) => c.id === route[1]) || (!route[1] ? data.courses[0] : undefined)
+  const current = route[0] === 'task' ? 'courses' : route[0] === 'reader' ? 'library' : route[0]
+  const act = async (a: Item, success?: string) => {
+    try {
+      const v = await api('action', { revision: modal?.openedRevision ?? data.revision, ...a })
+      await refresh()
+      if (success) notice(success)
+      return v
+    } catch (e) {
+      if ((e as Error).message.includes('刷新')) await refresh()
+      throw e
+    }
+  }
+  const ctx: UI = { route, course, data, notice, open, close, refresh, act, go, ask: () => teach(!tutor) }
+  const view: Item = {
+    today: <Dashboard />,
+    courses: <Courses />,
+    task: <Lesson />,
+    plan: <Planner />,
+    library: <LibraryPage />,
+    reader: <Reader key={route.join('.')} />,
+    archive: <ArchivePage />,
+    stats: <Stats />,
+    settings: <Settings />,
+  }
+  const toggle = () => {
+    if (window.innerWidth <= 900) menu(!mobile)
+    else {
+      hide(!collapse)
+      localStorage.setItem('cml-collapsed', collapse ? '0' : '1')
+    }
+  }
+  const nav = (key: keyof typeof icons) => {
+    const Ic = icons[key]
+    return (
+      <button
+        key={key}
+        className={current === key ? 'active' : ''}
+        title={titles[key]}
+        onClick={() => go(key)}
+      >
+        <Ic />
+        <span>{titles[key]}</span>
+      </button>
+    )
+  }
+  return (
+    <Space.Provider value={ctx}>
+      <div
+        className={
+          'shell ' + (mobile ? 'menuopen ' : '') + (collapse ? 'collapsed ' : '') + (tutor ? 'teaching' : '')
+        }
+      >
+        {mobile && <div className="navscrim" onClick={() => menu(false)} />}
+        <aside className="rail">
+          <button className="brand" onClick={() => go('today')}>
+            <img src="/mark.svg" alt="" />
+            <div>
+              <strong>CML</strong>
+              <span>碳基小模型训练台</span>
+            </div>
+          </button>
+          <nav className="navgroup">
+            {(['today', 'courses', 'plan', 'library', 'archive', 'stats'] as const).map(nav)}
+          </nav>
+          <section className="railcourses">
+            <div className="row">
+              <small>我的课程</small>
+              <button aria-label="新增课程" className="icon" onClick={() => open('course')}>
+                <Plus />
+              </button>
+            </div>
+            {data.courses.map((c) => (
+              <button
+                className={route[1] === c.id ? 'selected' : ''}
+                key={c.id}
+                onClick={() => go('courses', c.id)}
+              >
+                <i className="dot" style={{ background: c.color }} />
+                <span>{c.title}</span>
+              </button>
+            ))}
+            {!data.courses.length && (
+              <button className="add-dash" onClick={() => open('course')}>
+                <Plus />
+                添加课程
+              </button>
+            )}
+          </section>
+          <div className="footrail">
+            <nav className="navgroup">{nav('settings')}</nav>
+            <button className="local-state" onClick={() => go('settings')}>
+              <span className={'live ' + (offline ? 'bad' : '')} />
+              <span>
+                {offline ? '连接已中断' : data.local ? '本机已连接' : '私人连接'}
+                <small>{data.local ? '主库可用 ' + sizeLabel(data.free) : '电脑端同步'}</small>
+              </span>
+              <HardDrive />
+            </button>
+          </div>
+        </aside>
+        <div className="workspace">
+          <header className="topbar">
+            <div className="inline">
+              <button className="icon" onClick={toggle} aria-label="切换导航">
+                <PanelLeft className="desktop" />
+                <Menu className="mobile" />
+              </button>
+              <i className="divider" />
+              <button className="crumbtop" onClick={() => go('today')}>
+                训练台
+              </button>
+              <ChevronRight className="crumbicon" />
+              <span className="pagetitle">{titles[route[0]]}</span>
+            </div>
+            <div className="inline topactions">
+              <button className="find" onClick={() => open('search')} aria-label="全局搜索">
+                <Search />
+                <span>搜索</span>
+                <kbd>Ctrl K</kbd>
+              </button>
+              <i className="divider" />
+              <button
+                className={'ai-button ' + (tutor ? 'active' : '')}
+                aria-expanded={tutor}
+                onClick={() => teach(!tutor)}
+              >
+                <Sparkles />
+                AI
+              </button>
+            </div>
+          </header>
+          <main className={'surface page-' + route[0]}>
+            {offline && (
+              <button className="warning inline full" onClick={() => void boot()}>
+                <WifiOff />
+                {offline} 点此重连
+              </button>
+            )}
+            {data.free < 5 * 1024 ** 3 && (
+              <button className="alertline" onClick={() => go('settings')}>
+                主库空间不足 5 GB，请整理磁盘。
+              </button>
+            )}
+            {!!data.proposals.length && (
+              <button className="alertline" onClick={() => open('proposal', { p: data.proposals[0] })}>
+                有 {data.proposals.length} 份学习调整建议待确认
+                <ArrowRight />
+              </button>
+            )}
+            {view[route[0]]}
+          </main>
+        </div>
+        {tutor && <Teaching close={() => teach(false)} />}
+        <nav className="bottomnav">
+          {(['today', 'courses', 'plan', 'library'] as const).map(nav)}
+          <button
+            onClick={() => menu(true)}
+            className={['settings', 'stats', 'archive'].includes(current) ? 'active' : ''}
+          >
+            <MoreHorizontal />
+            <span>更多</span>
+          </button>
+        </nav>
+        {modal && <Dialogs key={modal.type} x={modal} />}
+        {message && (
+          <div className="toast" role="status">
+            <span>{message}</span>
+            <button className="icon" onClick={() => setMessage('')} aria-label="关闭提示">
+              <X />
+            </button>
+          </div>
+        )}
+      </div>
+    </Space.Provider>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)
+if ('serviceWorker' in navigator && !import.meta.env.DEV)
+  void navigator.serviceWorker.register('/sw.js').catch(() => {})

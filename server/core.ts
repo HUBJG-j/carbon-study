@@ -1,0 +1,589 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomBytes, randomUUID, createHash } from 'node:crypto'
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { colors, dayKey, validDay, layers, plan, validateSlots } from '../shared.ts'
+import type {
+  Course,
+  State,
+  Memory,
+  Layer,
+  Schedule,
+  Slot,
+  Task,
+  Version,
+  Checkpoint,
+  Branch,
+} from '../shared.ts'
+
+export const uid = () => randomUUID()
+export const now = () => new Date().toISOString()
+export const hash = (s: string | Uint8Array) => createHash('sha256').update(s).digest('hex')
+export const randomKey = () => randomBytes(32).toString('base64url')
+export const base = path.resolve(import.meta.dirname, '..')
+export const runtime = path.join(base, '.runtime')
+export const defaultPython = path.join(
+  base,
+  '.venv',
+  process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+)
+export type Config = {
+  home: string
+  backup?: string
+  port: number
+  mesh?: string
+  python?: string
+  restic?: string
+  models?: string
+  tailURL?: string
+  tailscale?: string
+  test?: boolean
+  workers?: boolean
+  local?: string
+}
+export function config(): Config {
+  const file = process.env.CML_CONFIG || path.join(runtime, 'config.json')
+  const c = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) : {}
+  const home = process.env.CML_HOME || c.home
+  if (!home || !path.isAbsolute(home)) throw Error('先运行安装脚本指定主库，程序不会回退到其他目录。')
+  return {
+    ...c,
+    port: Number(process.env.CML_PORT || c.port || 4178),
+    home,
+    backup: process.env.CML_BACKUP || c.backup,
+  }
+}
+export class Problem extends Error {
+  statusCode: number
+  constructor(s: string, status = 400) {
+    super(s)
+    this.statusCode = status
+  }
+}
+export function check(v: unknown, msg: string, code = 400): asserts v {
+  if (!v) throw new Problem(msg, code)
+}
+export type Row = Record<string, any>
+export function txt(v: unknown, max = 160, required = false): string {
+  check(v == null || typeof v === 'string', '需要文本')
+  const s = String(v ?? '').trim()
+  check(!required || s, '请填写必填项')
+  check(s.length <= max, '文本过长，最多 ' + max + ' 个字符')
+  return s
+}
+export function int(v: any, min: number, max: number) {
+  check(Number.isSafeInteger(v) && v >= min && v <= max, '请输入 ' + min + ' 到 ' + max + ' 的整数')
+  return v as number
+}
+const date = (d: any) => {
+  const s = txt(d, 10)
+  check(!s || validDay(s), '日期无效')
+  return s
+}
+export function link(v: any) {
+  const s = txt(v, 4096)
+  if (s) {
+    let u: URL
+    try {
+      u = new URL(s)
+    } catch {
+      throw new Problem('请填写完整网址')
+    }
+    check(['https:', 'http:'].includes(u.protocol) && !u.username && !u.password, '仅支持 HTTP(S) 网页地址')
+  }
+  return s
+}
+const color = (v: any) => {
+  check(colors.includes(v), '请选择课程色')
+  return String(v)
+}
+const schedule = (v: Row): Schedule => {
+  check(
+    v && typeof v.exceptions === 'object' && v.exceptions && !Array.isArray(v.exceptions),
+    '请填写每日预算',
+  )
+  const exceptions: Record<string, number> = {}
+  for (const [k, n] of Object.entries(v.exceptions)) {
+    check(validDay(k), '特殊日期无效')
+    exceptions[k] = int(n, 0, 1440)
+  }
+  return { weekday: int(v.weekday, 0, 1440), weekend: int(v.weekend, 0, 1440), exceptions }
+}
+export const folders = [
+  'database',
+  'originals',
+  'extracted',
+  'transcripts',
+  'memory',
+  'checkpoints',
+  'indexes',
+  'previews',
+  'incoming',
+]
+export const dbName = 'carbon.sqlite'
+
+const ddl = [
+  'CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS courses(id TEXT PRIMARY KEY, branch TEXT NOT NULL, created TEXT NOT NULL, archived INTEGER DEFAULT 0)',
+  'CREATE TABLE IF NOT EXISTS branches(id TEXT PRIMARY KEY,course TEXT NOT NULL,label TEXT NOT NULL,head TEXT,fork TEXT)',
+  'CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY, course TEXT NOT NULL, branch TEXT NOT NULL, parent TEXT, label TEXT NOT NULL, at TEXT NOT NULL, manual INTEGER, body BLOB NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS cp_course ON checkpoints(course,at)',
+  'CREATE TABLE IF NOT EXISTS memory(id TEXT PRIMARY KEY,course TEXT NOT NULL,body TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, course TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, progress INTEGER DEFAULT 0)',
+  'CREATE INDEX IF NOT EXISTS ver_hash ON versions(hash)',
+  'CREATE TABLE IF NOT EXISTS parts(id INTEGER PRIMARY KEY, version TEXT NOT NULL, ord INTEGER NOT NULL, loc TEXT NOT NULL, body TEXT NOT NULL, start REAL, end REAL, vector BLOB, UNIQUE(version,ord))',
+  "CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(body,content='parts',content_rowid='id',tokenize='trigram')",
+  'CREATE TRIGGER IF NOT EXISTS part_add AFTER INSERT ON parts BEGIN INSERT INTO search_index(rowid,body) VALUES(new.id,new.body); END',
+  "CREATE TRIGGER IF NOT EXISTS part_drop AFTER DELETE ON parts BEGIN INSERT INTO search_index(search_index,rowid,body) VALUES('delete',old.id,old.body); END",
+  'CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,course TEXT NOT NULL,branch TEXT NOT NULL,task TEXT NOT NULL,agent TEXT NOT NULL, status TEXT NOT NULL, started TEXT NOT NULL, detail TEXT NOT NULL, jobId TEXT, native TEXT, parentJobId TEXT, question TEXT, reply TEXT, newThread INTEGER DEFAULT 0)',
+  'CREATE TABLE IF NOT EXISTS grants(digest TEXT PRIMARY KEY,id TEXT NOT NULL,label TEXT NOT NULL,course TEXT,branch TEXT,scope TEXT,expires INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS changesets(id TEXT PRIMARY KEY,course TEXT,branch TEXT,kind TEXT,body TEXT,at TEXT,head TEXT)',
+  'CREATE TABLE IF NOT EXISTS invocations(client TEXT, request TEXT, body TEXT, answer TEXT, PRIMARY KEY(client,request))',
+].join(';\n')
+
+export class Lab {
+  db: DatabaseSync
+  cfg: Config
+  cache = new Map<string, State>()
+  onCommit?: (important: boolean) => void
+  constructor(cfg: Config) {
+    this.cfg = cfg
+    check(path.isAbsolute(cfg.home), '主库必须使用绝对路径')
+    check(fs.existsSync(path.parse(cfg.home).root), '主库盘未连接，未创建其他主库')
+    for (const dir of folders) fs.mkdirSync(this.where(dir), { recursive: true })
+    const note = this.where('【主库说明-请勿删除】.txt')
+    if (!fs.existsSync(note))
+      fs.writeFileSync(
+        note,
+        '碳基小模型训练台 · CML | 正式主库，日常使用，请勿删除。\r\n数据库保存学习历史与存档，originals 是去重后的原件，请从训练台管理。禁止将此目录提交至代码仓库。恢复时先在独立目录核验。',
+      )
+    this.db = new DatabaseSync(this.where('database', dbName))
+    this.db.exec(
+      'PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;' +
+        ddl,
+    )
+    this.run("UPDATE versions SET status='queued' WHERE status='processing'")
+    this.run(
+      "UPDATE jobs SET status='review',detail='上次提交未收到任务编号，请核对原端，未重发' WHERE status='submitting' AND jobId IS NULL",
+    )
+    this.run("UPDATE jobs SET status='running' WHERE status='submitting' AND jobId IS NOT NULL")
+    this.run('DELETE FROM grants WHERE expires<?', Date.now())
+  }
+  where(...p: string[]) {
+    return path.join(this.cfg.home, ...p)
+  }
+  get<T = Row>(sql: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(sql).get(...args) as T | undefined
+  }
+  all<T = Row>(sql: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(sql).all(...args) as T[]
+  }
+  run(sql: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(sql).run(...args)
+  }
+  kv<T>(k: string, fallback: T) {
+    const r = this.get('SELECT v FROM kv WHERE k=?', k)
+    return r ? (JSON.parse(r.v) as T) : fallback
+  }
+  set(k: string, value: unknown) {
+    this.run('INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)', k, JSON.stringify(value))
+  }
+  tx<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = work()
+      this.db.exec('COMMIT')
+      return result
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      this.cache.clear()
+      throw e
+    }
+  }
+  rev() {
+    return this.kv('revision', 0)
+  }
+  assertRev(revision: any) {
+    check(revision === this.rev(), '其他页面已更新，已保留你的输入，请刷新后核对再提交', 409)
+  }
+  bump(important = false) {
+    this.set('revision', this.rev() + 1)
+    this.set('dirtyAt', now())
+    if (important) this.set('urgent', true)
+    this.onCommit?.(important)
+  }
+  budget() {
+    return this.kv<Schedule>('schedule', { weekday: 120, weekend: 240, exceptions: {} })
+  }
+  body(cp: string, course: string): State {
+    const key = course + ':' + cp
+    const cached = this.cache.get(key)
+    if (cached) return structuredClone(cached)
+    const row = this.get('SELECT body FROM checkpoints WHERE id=? AND course=?', cp, course)
+    check(row, '未找到该课程的存档', 404)
+    const value = JSON.parse(inflateRawSync(row.body).toString('utf-8'))
+    if (this.cache.size > 30) this.cache.clear()
+    this.cache.set(key, value)
+    return structuredClone(value)
+  }
+  course(id: string): Course {
+    const c = this.get('SELECT * FROM courses WHERE id=?', txt(id, 64, true))
+    check(c, '课程不存在', 404)
+    const branches = this.all<Branch>(
+      'SELECT id,label,head,fork FROM branches WHERE course=? ORDER BY rowid',
+      id,
+    )
+    const active = branches.find((b) => b.id === c.branch)!
+    return { ...this.body(active.head, id), id, branch: c.branch, head: active.head, branches }
+  }
+  courses() {
+    return this.all('SELECT id FROM courses WHERE archived=0 ORDER BY rowid').map(({ id }) => this.course(id))
+  }
+  save(c: Course, label: string, manual = false) {
+    const id = uid()
+    const { branch, head, branches, id: cid, ...state } = c
+    const encoded = deflateRawSync(Buffer.from(JSON.stringify(state)))
+    this.run(
+      'INSERT INTO checkpoints(id,course,branch,parent,label,at,manual,body) VALUES(?,?,?,?,?,?,?,?)',
+      id,
+      cid,
+      branch,
+      head || null,
+      txt(label, 260, true),
+      now(),
+      manual ? 1 : 0,
+      encoded,
+    )
+    this.run('UPDATE branches SET head=? WHERE id=? AND course=?', id, branch, cid)
+    c.head = id
+    this.bump(manual)
+    return id
+  }
+  checkpoints(course: string) {
+    return this.all<Checkpoint>(
+      'SELECT id,branch,parent,label,at,manual FROM checkpoints WHERE course=? ORDER BY rowid DESC',
+      course,
+    )
+  }
+  version(id: string) {
+    const v = this.get<Version>(
+      'SELECT v.id,v.name,v.size,v.kind,v.hash,v.at,v.status,v.progress,v.message,(SELECT count(*) FROM parts p WHERE p.version=v.id) AS parts,(SELECT count(*) FROM parts p WHERE p.version=v.id AND vector IS NOT NULL) AS embedded FROM versions v WHERE v.id=?',
+      id,
+    )
+    check(v, '找不到该资料版本', 404)
+    return v
+  }
+  versions(courses: Course[]) {
+    const items = new Set(courses.flatMap((c) => c.materials.flatMap((m) => m.versions)))
+    return Object.fromEntries([...items].map((id) => [id, this.version(id)]))
+  }
+  resolve(c: Course, id: string) {
+    const file = c.materials.find((m) => m.versions.includes(id))
+    check(file, '当前分支没有该资料', 404)
+    return file
+  }
+  memories(c: State) {
+    if (!c.entries.length) return []
+    return this.all(
+      'SELECT m.body FROM json_each(?) j JOIN memory m ON j.value=m.id ORDER BY CAST(j.key AS INTEGER)',
+      JSON.stringify(c.entries),
+    ).map((x) => JSON.parse(x.body) as Memory)
+  }
+  remember(c: Course, args: Partial<Memory> & { text: string; layer: Layer }) {
+    check(layers.includes(args.layer), '记忆层无效')
+    const task = txt(args.task, 64)
+    if (task) this.task(c, task)
+    const source = args.source ?? []
+    check(
+      Array.isArray(source) &&
+        source.length <= 60 &&
+        source.every((s) => typeof s === 'string' && s.length <= 256),
+      '引用格式有误',
+    )
+    if (args.supersedes) check(c.entries.includes(args.supersedes), '原记忆不在该分支')
+    const m: Memory = {
+      id: uid(),
+      task,
+      layer: args.layer,
+      role: args.role || 'user',
+      text: txt(args.text, 160000, true),
+      at: now(),
+      confirmed: args.confirmed === true,
+      source,
+      agent: args.agent,
+      supersedes: args.supersedes,
+    }
+    this.run('INSERT INTO memory VALUES(?,?,?)', m.id, c.id, JSON.stringify(m))
+    c.entries.push(m.id)
+    return m
+  }
+  task(c: Course, id: string) {
+    const t = c.tasks.find((t) => t.id === id)
+    check(t, '任务不在该分支', 404)
+    return t
+  }
+  addTask(c: Course, input: Row, old?: Task) {
+    const minutes = int(input.minutes ?? old?.minutes ?? 30, 1, 60000)
+    check(!old || old.done <= minutes, '预计用时不得少于已完成量')
+    const task: Task = {
+      id: old?.id || uid(),
+      title: txt(input.title ?? old?.title, 140, true),
+      minutes,
+      chapter: txt(input.chapter ?? old?.chapter, 80),
+      date: date(input.date ?? old?.date),
+      done: old?.done || 0,
+      mastery: old?.mastery ?? 0,
+      created: old?.created || dayKey(),
+      note: txt(input.note ?? old?.note, 60000),
+      link: link(input.link ?? old?.link),
+    }
+    if (old) {
+      Object.assign(old, task)
+      if (task.done + c.slots.filter((s) => s.task === task.id).reduce((n, s) => n + s.minutes, 0) > minutes)
+        c.slots = c.slots.filter((s) => s.task !== task.id)
+    } else c.tasks.push(task)
+    return task
+  }
+  progress(c: Course, a: Row) {
+    const t = this.task(c, a.task)
+    const credit = int(a.credit ?? 0, 0, t.minutes - t.done),
+      minutes = int(a.minutes ?? credit, 0, 1440)
+    const detail = txt(a.detail, 20000)
+    check(credit || minutes || detail || a.mastery != null, '请填写本次学习内容')
+    if (a.mastery != null) t.mastery = int(a.mastery, 0, 100)
+    t.done += credit
+    c.logs.push({ id: uid(), task: t.id, day: dayKey(), at: now(), minutes, credit, detail })
+    let left = credit
+    c.slots.sort((x, y) => x.day.localeCompare(y.day))
+    for (const slot of c.slots.filter((s) => s.task === t.id)) {
+      const take = Math.min(slot.minutes, left)
+      slot.minutes -= take
+      left -= take
+    }
+    c.slots = c.slots.filter((s) => s.minutes > 0)
+    if (detail)
+      this.remember(c, {
+        layer: '过程',
+        task: t.id,
+        text: detail,
+        confirmed: true,
+        source: ['log:' + c.logs.at(-1)!.id],
+      })
+    return t
+  }
+  createCourse(input: Row) {
+    const id = uid(),
+      branch = uid()
+    const c: Course = {
+      id,
+      title: txt(input.title, 60, true),
+      exam: date(input.exam),
+      color: color(input.color || colors[0]),
+      branch,
+      head: '',
+      branches: [],
+      tasks: [],
+      entries: [],
+      logs: [],
+      materials: [],
+      slots: [],
+    }
+    this.run('INSERT INTO courses(id,branch,created) VALUES(?,?,?)', id, branch, now())
+    this.run('INSERT INTO branches(id,course,label) VALUES(?,?,?)', branch, id, '主线')
+    if (input.tasks) {
+      check(Array.isArray(input.tasks) && input.tasks.length <= 500, '一次最多导入 500 项')
+      for (const t of input.tasks) this.addTask(c, t)
+    }
+    this.save(c, '建立课程', true)
+    return { id, branch, head: c.head }
+  }
+  edit(a: Row) {
+    return this.tx(() => {
+      this.assertRev(a.revision)
+      const op = txt(a.op, 40, true)
+      if (op === 'course.create') return this.createCourse(a)
+      if (op === 'schedule') {
+        this.set('schedule', schedule(a.schedule))
+        this.bump(true)
+        return {}
+      }
+      if (op === 'plan.apply') {
+        const courses = this.courses()
+        check(Array.isArray(a.slots) && a.slots.length <= 50000, '请先生成计划')
+        const slots: Slot[] = a.slots.map((s: Slot) => ({
+          day: s.day,
+          minutes: s.minutes,
+          locked: s.locked,
+          course: s.course,
+          task: s.task,
+        }))
+        validateSlots(courses, this.budget(), dayKey(), slots)
+        const locks = courses.flatMap((c) => c.slots.filter((s) => s.locked && s.day >= dayKey()))
+        if (!a.confirmUnlock)
+          check(
+            locks.every((l) =>
+              slots.some((s) => s.day === l.day && s.task === l.task && s.minutes === l.minutes && s.locked),
+            ),
+            '锁定安排发生变化，请确认',
+          )
+        for (const c of courses) {
+          c.slots = slots.filter((s) => s.course === c.id)
+          this.save(c, '应用复习计划', true)
+        }
+        return {}
+      }
+      const c = this.course(a.course)
+      if (a.branch) check(c.branch === a.branch, '学习分支已切换，请刷新', 409)
+      let label = '',
+        id = ''
+      switch (op) {
+        case 'course.update':
+          c.title = txt(a.title, 60, true)
+          c.exam = date(a.exam)
+          c.color = color(a.color)
+          label = '修改课程'
+          break
+        case 'course.archive':
+        case 'course.unarchive': {
+          check(a.confirm === true, '请先确认')
+          this.run('UPDATE courses SET archived=? WHERE id=?', op.endsWith('.archive') ? 1 : 0, c.id)
+          this.bump(true)
+          return {}
+        }
+        case 'task.add':
+        case 'task.update': {
+          const old = op === 'task.update' ? this.task(c, a.task) : undefined
+          const t = this.addTask(c, a, old)
+          id = t.id
+          label = (old ? '编辑 · ' : '新增 · ') + t.title
+          break
+        }
+        case 'task.batch': {
+          check(Array.isArray(a.tasks) && a.tasks.length && a.tasks.length <= 500, '请输入 1 至 500 项任务')
+          for (const t of a.tasks) this.addTask(c, t)
+          label = '批量添加 ' + a.tasks.length + ' 项任务'
+          break
+        }
+        case 'task.remove': {
+          const t = this.task(c, a.task)
+          check(a.confirm === true, '移除需要确认')
+          c.tasks = c.tasks.filter((x) => x.id !== t.id)
+          c.slots = c.slots.filter((x) => x.task !== t.id)
+          c.materials.forEach((m) => {
+            if (m.task === t.id) m.task = ''
+          })
+          label = '移除任务 · ' + t.title
+          break
+        }
+        case 'task.log': {
+          const t = this.progress(c, a)
+          label = (t.done === t.minutes ? '完成 · ' : '学习 · ') + t.title
+          break
+        }
+        case 'memory.add': {
+          const m = this.remember(c, {
+            task: a.task,
+            text: a.text,
+            layer: a.layer,
+            source: a.source,
+            confirmed: true,
+            supersedes: a.supersedes,
+          })
+          id = m.id
+          label = (m.supersedes ? '纠正' : '记录') + m.layer + '记忆'
+          break
+        }
+        case 'material.update': {
+          const m = c.materials.find((x) => x.id === a.id)
+          check(m, '资料不存在')
+          if (a.task) this.task(c, a.task)
+          Object.assign(m, {
+            name: txt(a.name, 240, true),
+            note: txt(a.note, 6000),
+            tags: txt(a.tags, 300),
+            task: txt(a.task, 64),
+          })
+          label = '调整资料信息'
+          break
+        }
+        case 'material.unlink': {
+          check(a.confirm === true, '移除需要确认')
+          check(
+            c.materials.some((x) => x.id === a.id),
+            '资料不存在',
+          )
+          c.materials = c.materials.filter((x) => x.id !== a.id)
+          label = '从当前路线移除资料'
+          break
+        }
+        case 'checkpoint':
+          label = txt(a.label, 140, true)
+          break
+        case 'fork': {
+          const state = this.body(txt(a.checkpoint, 64, true), c.id),
+            bid = uid(),
+            name = txt(a.label, 60, true)
+          check(!c.branches.some((b) => b.label === name), '已有同名路线')
+          this.run(
+            'INSERT INTO branches(id,course,label,head,fork) VALUES(?,?,?,?,?)',
+            bid,
+            c.id,
+            name,
+            a.checkpoint,
+            a.checkpoint,
+          )
+          this.run('UPDATE courses SET branch=? WHERE id=?', bid, c.id)
+          Object.assign(c, state, { branch: bid, head: a.checkpoint })
+          id = bid
+          label = '从存档新建 · ' + name
+          break
+        }
+        case 'switch': {
+          check(
+            c.branches.some((b) => b.id === a.target),
+            '找不到该路线',
+          )
+          this.run('UPDATE courses SET branch=? WHERE id=?', a.target, c.id)
+          this.bump(true)
+          return { id: a.target }
+        }
+        default:
+          throw new Problem('未知的学习操作')
+      }
+      return { id, head: this.save(c, label, ['checkpoint', 'fork', 'material.unlink'].includes(op)) }
+    })
+  }
+  preview(locks?: Slot[]) {
+    try {
+      return plan(this.courses(), this.budget(), dayKey(), locks)
+    } catch (e) {
+      throw new Problem((e as Error).message)
+    }
+  }
+  snapshot() {
+    const courses = this.courses()
+    const free = fs.statfsSync(this.cfg.home)
+    return {
+      today: dayKey(),
+      courses,
+      versions: this.versions(courses),
+      revision: this.rev(),
+      budget: this.budget(),
+      free: free.bavail * free.bsize,
+      archived: this.all('SELECT id FROM courses WHERE archived=1').map(({ id }) => ({
+        id,
+        title: this.course(id).title,
+      })),
+      proposals: this.all('SELECT id,course,branch,kind,at,body,head FROM changesets ORDER BY rowid DESC')
+        .filter((p) => courses.some((c) => c.id === p.course && c.branch === p.branch))
+        .map((p) => ({ ...p, body: JSON.parse(p.body) })),
+      jobs: this.all(
+        'SELECT id,course,branch,task,agent,status,started,detail FROM jobs ORDER BY rowid DESC LIMIT 120',
+      ).filter((j) => courses.some((c) => c.id === j.course && c.branch === j.branch)),
+    }
+  }
+  close() {
+    this.db.close()
+  }
+}

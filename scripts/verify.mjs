@@ -1,0 +1,41 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+const node = process.execPath
+function run(program, ...args) {
+  const result = spawnSync(program, args, {
+    stdio: 'inherit',
+    windowsHide: true,
+    env: { ...process.env, PYTHONUTF8: '1' },
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) process.exit(result.status || 1)
+}
+run(node, 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.json')
+run(node, 'node_modules/vite/bin/vite.js', 'build')
+const suites = fs
+  .readdirSync('tests')
+  .filter((name) => name.endsWith('.test.ts'))
+  .map((name) => path.join('tests', name))
+if (!suites.length) throw Error('Test suite missing')
+run(node, '--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1', ...suites)
+if (process.argv.includes('--full')) {
+  const python = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python'
+  run(
+    python,
+    '-B',
+    '-c',
+    "from pathlib import Path;import ast;files=[*Path('scripts').glob('*.py*'),*Path('tests').glob('*.py')];[ast.parse(f.read_text(encoding='utf-8')) for f in files if f.is_file()];print('Python sources checked')",
+  )
+  run(python, '-B', 'scripts/models.py')
+  run(node, '--disable-warning=ExperimentalWarning', 'tests/browser.ts')
+  run(node, '--disable-warning=ExperimentalWarning', 'tests/readers.ts')
+  if (process.platform === 'win32')
+    run(
+      'pwsh.exe',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "$ErrorActionPreference='Stop'; Get-ChildItem scripts -Filter '*.ps1' | ForEach-Object { $err=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$err); if($err){throw $err[0].Message} }; 'Windows script syntax verified'",
+    )
+}
