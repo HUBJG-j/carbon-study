@@ -29,6 +29,8 @@ if (process.argv.includes('--full')) {
   )
   run(python, '-B', 'scripts/models.py')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/browser.ts')
+  process.env.CML_FAST_CHECK = '1'
+  run(node, '--disable-warning=ExperimentalWarning', 'tests/performance.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/readers.ts')
   if (process.platform === 'win32')
     run(

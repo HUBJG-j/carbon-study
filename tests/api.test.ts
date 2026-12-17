@@ -76,24 +76,40 @@ test('paired phone uses the same state and cannot change local services or manag
   const { app, c, post, get, task, d, tailURL } = await setup(t)
   const headers = { host: new URL(tailURL).host, origin: tailURL, 'x-forwarded-proto': 'https', 'x-cml': '1' }
   const session = (code: string) =>
-    app.inject({ url: '/api/session', method: 'POST', headers, payload: { code } })
+    app.inject({ url: '/api/session', method: 'POST', headers, payload: { code, bootstrap: true } })
   const req = async () => app.inject({ url: '/api/state', headers })
   assert.equal((await req()).statusCode, 401)
-  assert.equal((await session('')).json().paired, false)
+  assert.deepEqual((await session('')).json(), { local: false, paired: false })
   const pin = (await post('settings/pair', {})).json().code
   const paired = await session(pin)
   assert.equal(paired.statusCode, 200)
+  assert.equal(paired.json().state.local, false)
+  assert.equal(paired.json().state.courses[0].id, c.id)
+  assert.equal(paired.json().state.backup.folder, undefined)
+  assert(String(paired.headers['cache-control']).includes('no-store'))
   assert(String(paired.headers['set-cookie']).includes('Secure'))
   assert.equal((await session(pin)).statusCode, 401)
   const cookie = String(paired.headers['set-cookie']).split(';')[0]
   const mobile = { ...headers, cookie }
+  const conditional = '/api/state?since=' + encodeURIComponent(paired.json().state.syncTag)
+  assert.deepEqual((await app.inject({ url: conditional, headers: mobile })).json(), { unchanged: true })
   const write = await app.inject({
     url: '/api/action',
     method: 'POST',
     headers: mobile,
-    payload: { op: 'task.log', course: c.id, task, credit: 22, minutes: 21, revision: d.rev() },
+    payload: {
+      op: 'task.log',
+      course: c.id,
+      task,
+      credit: 22,
+      minutes: 21,
+      revision: d.rev(),
+      withState: true,
+    },
   })
   assert.equal(write.statusCode, 200, write.body)
+  assert.equal(write.json().state.courses[0].tasks[0].done, 22)
+  assert.equal((await app.inject({ url: conditional, headers: mobile })).json().courses[0].tasks[0].done, 22)
   assert.equal((await get('state')).json().courses[0].tasks[0].done, 22)
   assert.equal((await app.inject({ url: '/api/settings', headers: mobile })).statusCode, 403)
   assert.equal(
@@ -104,6 +120,36 @@ test('paired phone uses the same state and cannot change local services or manag
   const g = (await get('settings')).json().grants.find((g: Row) => g.scope === 'device')
   await post('settings/revoke', { id: g.id, confirm: true })
   assert.equal((await app.inject({ url: '/api/state', headers: mobile })).statusCode, 401)
+  assert.deepEqual(
+    (
+      await app.inject({ url: '/api/session', method: 'POST', headers: mobile, payload: { bootstrap: true } })
+    ).json(),
+    { local: false, paired: false },
+  )
+})
+test('public build files negotiate compression and cache by content hash; private responses do not', async (t) => {
+  const { app, get, post } = await setup(t)
+  const html = await app.inject({ url: '/' })
+  assert.match(html.body, /__cmlOpening/)
+  assert.match(String(html.headers['content-security-policy']), /sha256-/)
+  const name = html.body.match(/src="(\/assets\/index-[^"]+\.js)"/)?.[1]
+  assert(name)
+  for (const enc of ['br', 'gzip', 'identity']) {
+    const r: import('light-my-request').Response = await app.inject({ url: name, headers: { 'accept-encoding': enc } })
+    assert.equal(r.statusCode, 200)
+    assert.match(String(r.headers['cache-control']), /immutable/)
+    assert.match(String(r.headers.vary), /Accept-Encoding/i)
+    if (enc !== 'identity') {
+      assert.equal(r.headers['content-encoding'], enc)
+      assert(r.rawPayload.length < 150000)
+    }
+  }
+  const sw = await app.inject({ url: '/sw.js' })
+  assert(!sw.body.includes('__CML_BUILD__'))
+  assert(sw.body.includes(name))
+  assert(!String(sw.headers['cache-control']).includes('immutable'))
+  assert.match((await get('state')).headers['cache-control'] as string, /no-store/)
+  assert.match((await post('session', { bootstrap: true })).headers['cache-control'] as string, /no-store/)
 })
 test('grants bind to one branch, read-only rights, idempotency and owner-confirmed proposals', async (t) => {
   const { d, c, grant, tool, post, task, get } = await setup(t)

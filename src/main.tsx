@@ -44,7 +44,12 @@ function locationParts() {
   const sections = location.hash.slice(1).split('/').map(decodeURIComponent)
   return Object.hasOwn(titles, sections[0]) ? sections : ['today']
 }
-function Pairing({ onReady }: { onReady: () => void }) {
+declare global {
+  interface Window {
+    __cmlOpening?: Promise<Item | null>
+  }
+}
+function Pairing({ onReady }: { onReady: (snapshot?: Data) => void }) {
   const [err, error] = useState(''),
     [busy, work] = useState(false)
   return (
@@ -57,8 +62,11 @@ function Pairing({ onReady }: { onReady: () => void }) {
           e.preventDefault()
           work(true)
           try {
-            const r = await api('session', { code: new FormData(e.currentTarget).get('code') })
-            if (r.ok) onReady()
+            const r = await api('session', {
+              code: new FormData(e.currentTarget).get('code'),
+              bootstrap: true,
+            })
+            if (r.ok) onReady(r.state)
             else error('请输入配对码')
           } catch (e) {
             error((e as Error).message)
@@ -296,45 +304,73 @@ function App() {
     serial = useRef(0),
     ready = useRef(false)
   const baseRevision = useRef<number | undefined>(undefined)
+  const latest = useRef<Data | undefined>(undefined)
+  useEffect(() => {
+    if ((pair || data) && !performance.getEntriesByName('cml-home-ready').length)
+      performance.mark('cml-home-ready')
+  }, [pair, !!data])
   baseRevision.current = data?.revision
   const notice = useCallback((s: string) => {
     setMessage(s)
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setMessage(''), 4700)
   }, [])
+  const accept = useCallback((next: Data) => {
+    if (latest.current && latest.current.revision > next.revision) return
+    latest.current = next
+    setData(next)
+    setPair(false)
+    ready.current = true
+    setOffline('')
+  }, [])
   const refresh = useCallback(async () => {
     const id = ++serial.current
     try {
-      const d = await api<Data>('state')
-      if (id === serial.current) {
-        setData(d)
-        ready.current = true
-        setOffline('')
+      const tag = latest.current?.syncTag
+      const d = await api<Data | { unchanged: true }>(
+        'state' + (tag ? '?since=' + encodeURIComponent(tag) : ''),
+      )
+      if ('unchanged' in d) {
+        if (id === serial.current) setOffline('')
+        return latest.current
       }
+      if (id === serial.current) accept(d)
       return d
     } catch (e) {
       if (id !== serial.current) return
       const msg = (e as Error).message
       if (msg.includes('设备尚未配对')) {
+        latest.current = undefined
         setData(undefined)
         setPair(true)
         ready.current = false
       } else setOffline('电脑端暂时无法连接，新的操作尚未保存。')
     }
-  }, [])
-  const boot = useCallback(async () => {
-    try {
-      const auth = await api('session', {})
-      if (!auth.ok) {
-        setPair(true)
-        return
+  }, [accept])
+  const boot = useCallback(
+    async (paired?: Data) => {
+      try {
+        if (paired) {
+          accept(paired)
+          return
+        }
+        const first = window.__cmlOpening
+        delete window.__cmlOpening
+        const auth = first ? await first : await api('session', { bootstrap: true })
+        if (!auth) throw Error('未连接训练台，请确认电脑和手机的私人网络均在线。')
+        if (!auth.ok) {
+          setPair(true)
+          return
+        }
+        setPair(false)
+        if (auth.state) accept(auth.state)
+        else await refresh()
+      } catch (e) {
+        setOffline((e as Error).message || '无法连接服务')
       }
-      setPair(false)
-      await refresh()
-    } catch (e) {
-      setOffline((e as Error).message || '无法连接服务')
-    }
-  }, [refresh])
+    },
+    [refresh, accept],
+  )
   const go = useCallback((...parts: string[]) => {
     const dest = '#' + parts.filter(Boolean).map(encodeURIComponent).join('/')
     if (dest === location.hash) setRoute(locationParts())
@@ -396,7 +432,7 @@ function App() {
     )
     return () => clearInterval(t)
   }, [!!busy, !!data])
-  if (pair) return <Pairing onReady={() => void boot()} />
+  if (pair) return <Pairing onReady={(state) => void boot(state)} />
   if (!data)
     return (
       <main className="launch">
@@ -420,8 +456,15 @@ function App() {
   const current = route[0] === 'task' ? 'courses' : route[0] === 'reader' ? 'library' : route[0]
   const act = async (a: Item, success?: string) => {
     try {
-      const v = await api('action', { revision: modal?.openedRevision ?? data.revision, ...a })
-      await refresh()
+      const v = await api('action', {
+        revision: modal?.openedRevision ?? data.revision,
+        ...a,
+        withState: true,
+      })
+      if (v.state) {
+        serial.current++
+        accept(v.state)
+      } else await refresh()
       if (success) notice(success)
       return v
     } catch (e) {
@@ -595,4 +638,4 @@ function App() {
 }
 createRoot(document.getElementById('root')!).render(<App />)
 if ('serviceWorker' in navigator && !import.meta.env.DEV)
-  void navigator.serviceWorker.register('/sw.js').catch(() => {})
+  void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {})

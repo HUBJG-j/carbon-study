@@ -31,6 +31,7 @@ import {
 } from '../shared.ts'
 export type Item = Record<string, any>
 export type Data = {
+  syncTag?: string
   today: string
   courses: Course[]
   versions: Record<string, Version>
@@ -66,9 +67,10 @@ export async function api<T = Item>(url: string, body?: any): Promise<T> {
   const response = await fetch(
     '/api/' + url,
     body === undefined
-      ? { cache: 'no-store' }
+      ? { cache: 'no-store', signal: AbortSignal.timeout(30000) }
       : {
           method: 'POST',
+          signal: AbortSignal.timeout(url === 'session' ? 12000 : 180000),
           headers: { 'content-type': 'application/json', 'X-CML': '1' },
           body: JSON.stringify(body),
         },

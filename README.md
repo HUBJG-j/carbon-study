@@ -32,6 +32,7 @@ Windows x64、Node.js 24、PowerShell 7、uv、Git、curl。建议放在独立 G
 1. Windows 和手机安装 [Tailscale](https://tailscale.com/download)，登录同一个私人网络。
 2. 在电脑端「设置 → 手机连接」检查网络，启用专用 HTTPS 入口。若尚未开启，先在 [Tailscale DNS 管理页](https://login.tailscale.com/admin/dns) 的 HTTPS Certificates 下选择 Enable HTTPS，再重新检查。申请证书会将设备域名写入公开的[证书透明度日志](https://tailscale.com/docs/how-to/set-up-https-certificates)，域名请勿包含敏感信息。网页仍限于私人网络，不使用 Funnel 或公开端口，不改写其他服务。
 3. 手机浏览器扫描电脑页面上的私人地址二维码，输入 5 分钟内有效的一次性配对码。二维码不含配对码。可以将网页添加到手机主屏幕。电脑须保持在线，断网时不假装已保存。
+   如果打开慢，手机「更多 → 设置 → 打开速度」显示本次加载耗时，可对照 Wi-Fi 和移动网络分别测速。首屏使用预压缩资源、按构建版本保存的公开界面缓存和并行的登录/数据请求。学习内容、接口响应和配对码不进入 Service Worker 缓存，断网时不会展示过期的学习数据。
 4. 在「授权与设备」按设备撤销权限。配对手机不能修改模型密钥、备份口令、设备授权或网络配置。受信任的本机用户可以管理本机服务；本产品不是多用户隔离服务器。
 5. 模型服务地址使用兼容 Chat Completions 的基地址，密钥仅由当前 Windows 用户保护。授权外部助手见 [接口说明](API.md)。所选桌面助手仍受原端工具和审批策略约束。处理第三方资料时，请核对发送预览，尤其是原生助手可能留有此前对话。
 

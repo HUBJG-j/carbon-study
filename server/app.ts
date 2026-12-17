@@ -28,6 +28,7 @@ import { decide, invoke, specs, type Grant, type Name } from './tools.ts'
 import { dayKey } from '../shared.ts'
 import { lookupTail, privateAccess } from './network.ts'
 import { saveRouteCopies, exportRoute, teachingNotes } from './export.ts'
+import { earlyDigest } from './bootstrap.ts'
 
 const arg = (a: any) => a as Row
 const getCookie = (req: FastifyRequest) =>
@@ -56,6 +57,18 @@ export async function createApp(cfg: Config) {
     serve: true,
     index: ['index.html'],
     dotfiles: 'deny',
+    preCompressed: true,
+    setHeaders(reply, file) {
+      if (reply.request.url.startsWith('/api/')) return
+      const logical = file.replace(/\.(?:br|gz)$/, '')
+      if (path.basename(path.dirname(logical)) === 'assets') {
+        reply.header('Cache-Control', 'public, max-age=31536000, immutable')
+      } else if (path.basename(logical) === 'sw.js' || path.basename(logical) === 'index.html') {
+        reply.header('Cache-Control', 'no-cache')
+      } else {
+        reply.header('Cache-Control', 'public, max-age=86400')
+      }
+    },
   })
   const local = (r: FastifyRequest) => {
     const h = r.headers
@@ -122,7 +135,9 @@ export async function createApp(cfg: Config) {
       .header('X-Frame-Options', 'SAMEORIGIN')
     res.header(
       'Content-Security-Policy',
-      "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; script-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
+      "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; script-src 'self' 'sha256-" +
+        earlyDigest +
+        "'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
     )
     const here = local(r)
     if (!here) {
@@ -182,11 +197,31 @@ export async function createApp(cfg: Config) {
     setTimeout(() => void app.close(), 180)
     return { ok: true }
   })
+  const generation = uid()
+  const stateVersion = () =>
+    [generation, dayKey(), d.get('SELECT total_changes() AS n')!.n, bk.busy].join(':')
+  const state = (r: FastifyRequest) => ({
+    ...d.snapshot(),
+    syncTag: stateVersion(),
+    local: local(r),
+    accessVersion: local(r) ? d.kv('accessVersion', '') : '',
+    backup: local(r) ? bk.info() : { phase: bk.info().phase, pending: bk.info().pending },
+    providers: d.kv<Row[]>('providers', []).map((p) => ({ id: p.id, label: p.label, model: p.model })),
+    engines: {
+      semantic: lib.encoder.ready(),
+      speech: fs.existsSync(path.join(lib.models, 'asr', 'model.bin')),
+      mesh: fs.existsSync(teach.mesh.file),
+    },
+  })
   app.post('/api/session', async (r, res) => {
     const here = local(r),
       prev = grantFor(getCookie(r))
-    if (prev && (prev.scope === 'device' || (here && prev.scope === 'owner')))
-      return { local: here, ok: true }
+    const success = () => ({
+      local: here,
+      ok: true,
+      ...(arg(r.body || {}).bootstrap === true ? { state: state(r) } : {}),
+    })
+    if (prev && (prev.scope === 'device' || (here && prev.scope === 'owner'))) return success()
     if (!here) {
       const code = txt(arg(r.body || {}).code, 20)
       if (!code) return { local: false, paired: false }
@@ -205,7 +240,7 @@ export async function createApp(cfg: Config) {
         (here ? 1209600 : 5184000) +
         (here ? '' : '; Secure'),
     )
-    return { local: here, ok: true }
+    return success()
   })
   app.post('/api/logout', async (r, res) => {
     d.run('DELETE FROM grants WHERE digest=?', hash(getCookie(r) || ''))
@@ -213,23 +248,12 @@ export async function createApp(cfg: Config) {
     res.header('Set-Cookie', 'cml_sid=; Path=/; HttpOnly; Max-Age=0; SameSite=Strict')
     return { ok: true }
   })
-  app.get('/api/state', async (r) => ({
-    ...d.snapshot(),
-    local: local(r),
-    accessVersion: local(r) ? d.kv('accessVersion', '') : '',
-    backup: local(r) ? bk.info() : { phase: bk.info().phase, pending: bk.info().pending },
-    providers: d.kv<Row[]>('providers', []).map((p) => ({ id: p.id, label: p.label, model: p.model })),
-    engines: {
-      semantic: lib.encoder.ready(),
-      speech: fs.existsSync(path.join(lib.models, 'asr', 'model.bin')),
-      mesh: fs.existsSync(teach.mesh.file),
-    },
-  }))
+  app.get('/api/state', async (r) => (arg(r.query).since === stateVersion() ? { unchanged: true } : state(r)))
   app.post('/api/action', async (r) => {
     const a = arg(r.body)
-    if (a.op === 'proposal') return decide(d, a)
     try {
-      return d.edit(a)
+      const result = a.op === 'proposal' ? decide(d, a) : d.edit(a)
+      return a.withState === true ? { ...result, state: state(r) } : result
     } catch (e) {
       if (e instanceof Error && !('code' in e)) throw fail(e)
       throw e

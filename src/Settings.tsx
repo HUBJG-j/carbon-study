@@ -25,6 +25,7 @@ import {
   type DialogState,
 } from './ui.tsx'
 import { sizeLabel } from '../shared.ts'
+import { Connection } from './Connection.tsx'
 const commandLabels: Item = { backup: '立即备份', verify: '校验并演练', restore: '隔离恢复' }
 export function Settings() {
   const { data, open, notice, refresh } = useLab()
@@ -84,6 +85,7 @@ export function Settings() {
             </button>
           </div>
         </div>
+        <Connection />
       </>
     )
   if (!settings) return <Heading title="读取本机设置…" />
