@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { listenFixture } from './listen.ts'
 import os from 'node:os'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -25,7 +26,8 @@ async function setup(t: any) {
     test: true,
   })
   const { app, d } = services
-  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  await app.ready()
+  const url = await listenFixture(app.server)
   t.after(async () => {
     await app.close()
     if (path.dirname(folder) === os.tmpdir() && path.basename(folder).startsWith('cml-server-'))
@@ -241,7 +243,7 @@ test('preview does not invoke a model; isolated HTTP teaching adapter persists f
       res.end(JSON.stringify({ choices: [{ message: { content } }] }))
     })
   })
-  await new Promise<void>((done) => mock.listen(0, '127.0.0.1', done))
+  await listenFixture(mock)
   t.after(() => mock.close())
   const url = 'http://127.0.0.1:' + (mock.address() as any).port + '/v1'
   const p = await post('settings/provider', { label: '本地协议测试', model: 'example', url })

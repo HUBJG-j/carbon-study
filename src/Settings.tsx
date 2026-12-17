@@ -34,9 +34,11 @@ export function Settings() {
     [snapshots, snaps] = useState<Item[] | null>(null)
   const { run, busy } = useBusy()
   const [canEnable, allowSetup] = useState(false)
+  const [diagnosis, setDiagnosis] = useState<Item>({})
   async function networkAction(enable?: boolean) {
     const result = await api('settings/network', enable === undefined ? {} : { enable, confirm: true })
     setNetwork(result.status)
+    setDiagnosis(result)
     allowSetup(result.canEnable === true)
     setCode(null)
     await load()
@@ -232,7 +234,25 @@ export function Settings() {
             电脑与手机都登录同一 Tailscale
             私人网络，电脑需开机且不休眠。手机浏览器打开私人地址，再输入一次性配对码。
           </p>
-          <div className="info">{network || settings.tailURL || '检查私人网络是否已配置'}</div>
+          <div className="info">
+            {network || settings.tailURL || '检查私人网络是否已配置'}
+            {diagnosis.onlinePhones != null && (
+              <p>当前在线的手机：{diagnosis.onlinePhones} 台。网络在线不等于已配对。</p>
+            )}
+            {diagnosis.needsDNS && (
+              <>
+                <a
+                  className="textbtn"
+                  target="_blank"
+                  rel="noreferrer"
+                  href="https://login.tailscale.com/admin/dns"
+                >
+                  打开 Tailscale DNS 设置 ↗
+                </a>
+                <p>使用 HTTPS 证书时设备域名将出现在公开的证书透明度日志中，网页内容仍限私人网络。</p>
+              </>
+            )}
+          </div>
           {settings.tailURL && (
             <div className="pairdisplay">
               <img src={settings.qr} width="132" height="132" alt="私人访问地址二维码" />

@@ -5,6 +5,7 @@ import { base, uid } from '../server/core.ts'
 import { createApp } from '../server/app.ts'
 import { dayAdd, dayKey } from '../shared.ts'
 import assert from 'node:assert/strict'
+import { listenFixture } from './listen.ts'
 
 const candidates = [
   process.env.CML_BROWSER,
@@ -21,7 +22,8 @@ const dir = path.resolve(base, 'verification', 'screens')
 fs.mkdirSync(dir, { recursive: true })
 const root = path.join(base, 'verification', 'browser-' + uid())
 const { app, d } = await createApp({ port: 0, home: root, test: true, local: path.join(root, 'private') })
-const url = await app.listen({ host: '127.0.0.1', port: 0 })
+await app.ready()
+const url = await listenFixture(app.server)
 const b = await chromium.launch({ executablePath, headless: true })
 const errors: string[] = []
 const desktop = await b.newPage({

@@ -2,8 +2,45 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { execFile } from 'node:child_process'
-import { base, check, Problem, type Config } from './core.ts'
+import { base, check, Problem, type Config, type Row } from './core.ts'
 const exec = promisify(execFile)
+// Never start an interactive Serve approval flow from the background service.
+// All discovery that reaches the browser is a count or status, not a peer inventory.
+export function inspectAccess(info: Row, cfg: Row, port: number) {
+  if (info.BackendState !== 'Running') return { status: '请先在电脑登录 Tailscale', url: '' }
+  const host = String(info.Self?.DNSName || '').replace(/\.$/, '')
+  if (!/^[a-z0-9.-]+\.ts\.net$/i.test(host)) return { status: '未取得私人网络域名', url: '' }
+  const onlinePhones = Object.values<Row>(info.Peer || {}).filter(
+    (device) => device.Online && /^(android|ios)$/i.test(device.OS),
+  ).length
+  for (const [h, val] of Object.entries<Row>(cfg.Web || {})) {
+    const [name, p] = h.split(':')
+    if (
+      name === host &&
+      cfg.TCP?.[p]?.HTTPS &&
+      val.Handlers?.['/']?.Proxy?.replace(/\/$/, '') === 'http://127.0.0.1:' + port &&
+      !cfg.AllowFunnel?.[h]
+    )
+      return {
+        status: '私人入口已配置，使用手机扫码后完成配对。',
+        url: 'https://' + name + (p === '443' ? '' : ':' + p),
+        onlinePhones,
+      }
+  }
+  if (cfg.TCP?.['8443'] || cfg.AllowFunnel?.[host + ':8443'])
+    return { status: '8443 已被其他服务占用，将保留原配置。请手动选择专用端口。', url: '', onlinePhones }
+  if (info.CurrentTailnet?.MagicDNSEnabled === false)
+    return { status: '请先在 Tailscale 的 DNS 设置中开启 MagicDNS。', url: '', needsDNS: true, onlinePhones }
+  if (!Array.isArray(info.CertDomains) || !info.CertDomains.length)
+    return {
+      status:
+        '已登录。请在 Tailscale 的 DNS 设置中选择 HTTPS Certificates → Enable HTTPS，再点「检查连接」。',
+      needsDNS: true,
+      onlinePhones,
+      url: '',
+    }
+  return { status: '已登录，可为训练台启用专用私人入口。', url: '', canEnable: true, onlinePhones }
+}
 export async function lookupTail(port: number, configured?: string) {
   const cli = configured || path.join(process.env.ProgramFiles || '', 'Tailscale', 'tailscale.exe')
   if (!fs.existsSync(cli)) return { status: '未安装 Tailscale', url: '' }
@@ -14,25 +51,8 @@ export async function lookupTail(port: number, configured?: string) {
   try {
     const info = await run('status', '--json')
     if (info.BackendState !== 'Running') return { status: '请先在电脑登录 Tailscale', url: '' }
-    const host = String(info.Self?.DNSName || '').replace(/\.$/, '')
-    if (!/^[a-z0-9.-]+\.ts\.net$/i.test(host)) return { status: '未取得私人网络域名', url: '' }
     const cfg = await run('serve', 'status', '--json')
-    for (const [h, val] of Object.entries<any>(cfg.Web || {})) {
-      const [name, p] = h.split(':')
-      if (
-        name === host &&
-        cfg.TCP?.[p]?.HTTPS &&
-        val.Handlers?.['/']?.Proxy === 'http://127.0.0.1:' + port &&
-        !cfg.AllowFunnel?.[h]
-      )
-        return {
-          status: '私人网络映射已配置，仍需手机实际访问',
-          url: 'https://' + name + (p === '443' ? '' : ':' + p),
-        }
-    }
-    if (cfg.TCP?.['8443'] || cfg.AllowFunnel?.[host + ':8443'])
-      return { status: '8443 已被其他服务占用，将保留原配置。请手动选择专用端口。', url: '' }
-    return { status: '已登录，可为训练台启用专用私人入口。', url: '', canEnable: true }
+    return inspectAccess(info, cfg, port)
   } catch {
     return { status: '未读取到可用的私人网络映射', url: '' }
   }
