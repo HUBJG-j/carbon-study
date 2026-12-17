@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { BeginStudy, StudyResume, formatSeconds } from './Study.tsx'
 import {
   Plus,
   ArrowUpRight,
@@ -139,6 +140,7 @@ export function TaskForm({ x }: { x: DialogState }) {
   const [lines, setLines] = useState(''),
     rows = parseBatch(lines)
   const [batch, setBatch] = useState(!!x.batch)
+  const [assign, doAssign] = useState(Boolean(x.assignDay))
   if (!c) return <CourseForm x={{ type: 'course' }} />
   return (
     <Modal title={t ? '编辑任务' : '添加训练任务'} close={close}>
@@ -147,13 +149,17 @@ export function TaskForm({ x }: { x: DialogState }) {
         disabled={batch && !rows.length}
         onSave={async (fd) => {
           if (batch)
-            await act({ op: 'task.batch', course, tasks: rows }, '已批量导入，前往训练计划可自动排程')
+            await act(
+              { op: 'task.batch', course, tasks: rows, assignDay: assign ? x.assignDay : undefined },
+              assign ? '已添加到当天的计划' : '已批量导入，前往训练计划可自动排程',
+            )
           else
             await act(
               {
                 op: t ? 'task.update' : 'task.add',
                 course,
                 task: t?.id,
+                assignDay: assign ? x.assignDay : undefined,
                 title: fd.get('title'),
                 chapter: fd.get('chapter'),
                 minutes: Number(fd.get('minutes')),
@@ -179,6 +185,12 @@ export function TaskForm({ x }: { x: DialogState }) {
               </button>
             </div>
           </div>
+        )}
+        {x.assignDay && !t && (
+          <label className="checkbox">
+            <input type="checkbox" checked={assign} onChange={(e) => doAssign(e.target.checked)} />
+            安排在当天（{fmtDay(x.assignDay)}），自动倒排时保留
+          </label>
         )}
         {batch ? (
           <>
@@ -284,6 +296,8 @@ export function LogForm({ x }: { x: DialogState }) {
           await act(
             {
               op: 'task.log',
+              timerId: x.timerId,
+              branch: x.branch,
               task: t.id,
               course: c.id,
               credit: Number(fd.get('credit')),
@@ -303,6 +317,11 @@ export function LogForm({ x }: { x: DialogState }) {
             已完成 {t.done} / {t.minutes} 分钟的计划量
           </p>
         </div>
+        {x.timerId && (
+          <div className="info">
+            本次已计时 {formatSeconds(x.elapsed)}。下方用时可手动调整；取消后继续保留暂停状态。
+          </div>
+        )}
         <div className="two">
           <label>
             本次完成量（分钟）
@@ -310,7 +329,14 @@ export function LogForm({ x }: { x: DialogState }) {
           </label>
           <label>
             实际学习（分钟）
-            <input name="minutes" type="number" required min="0" max="1440" defaultValue={n || 20} />
+            <input
+              name="minutes"
+              type="number"
+              required
+              min="0"
+              max="1440"
+              defaultValue={x.actual ?? (n || 20)}
+            />
           </label>
         </div>
         <small>完成量用于计算计划进度，实际用时用于学习统计。提前学完时，两者可以不同。</small>
@@ -494,7 +520,7 @@ export function Courses() {
   )
 }
 export function Lesson() {
-  const { course: c, route, go, open } = useLab(),
+  const { course: c, route, go, open, data } = useLab(),
     t = c?.tasks.find((t) => t.id === route[2])
   if (!c || !t)
     return (
@@ -525,10 +551,13 @@ export function Lesson() {
           <PencilLine />
           编辑
         </button>
-        <button className="primary" onClick={() => open('log', { task: t.id, course: c.id, amount: left })}>
-          <Check />
-          {left ? '记录本次学习' : '追加学习记录'}
-        </button>
+        <BeginStudy c={c} t={t} />
+        {data.timer?.task !== t.id && (
+          <button className="primary" onClick={() => open('log', { task: t.id, course: c.id, amount: left })}>
+            <Check />
+            {left ? '记录本次学习' : '追加学习记录'}
+          </button>
+        )}
       </Heading>
       <div className="panel">
         <div className="row">
@@ -553,6 +582,7 @@ export function Lesson() {
           </a>
         )}
       </div>
+      <StudyResume c={c} t={t} />
       <div className="dual mt">
         <div className="panel">
           <div className="row">
@@ -567,7 +597,7 @@ export function Lesson() {
               <button
                 key={m.id}
                 className="line full"
-                onClick={() => go('reader', c.id, m.versions.at(-1)!, '1', t.id)}
+                onClick={() => go('reader', c.id, m.versions.at(-1)!, 'resume', t.id)}
               >
                 <FileText />
                 <span className="grow">{m.name}</span>
@@ -595,6 +625,7 @@ export function Lesson() {
               <div className="lineblock" key={l.id}>
                 <small>
                   {when(l.at)} · {l.minutes} 分钟
+                  {l.elapsedSeconds != null ? ' · 计时 ' + formatSeconds(l.elapsedSeconds) : ''}
                 </small>
                 <div className="pre">{l.detail || '完成 ' + l.credit + ' 分钟计划量'}</div>
               </div>

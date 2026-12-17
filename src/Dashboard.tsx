@@ -54,6 +54,7 @@ import {
   type DialogState,
 } from './ui.tsx'
 import { Landscape, Notebook } from './Art.tsx'
+import { NextStep, PlanHealth, ReviewPanel } from './Insights.tsx'
 
 const timing = (h: number) =>
   h < 5
@@ -264,6 +265,7 @@ export function Dashboard() {
       </div>
       <div className="homegrid">
         <div className="stack">
+          <NextStep />
           <section className="panel taskpanel">
             <div className="row wrap">
               <h2 className="sectionheading">
@@ -692,6 +694,7 @@ export function Planner() {
           自动倒排
         </button>
       </Heading>
+      <PlanHealth />
       <div className="panel">
         <div className="row wrap">
           <div className="inline">
@@ -793,7 +796,7 @@ export function Planner() {
         <section className="panel mt">
           <div className="row wrap">
             <h2>{fmtDay(day, true)}</h2>
-            <button className="quiet" disabled={prevDay} onClick={() => open('task', { date: day })}>
+            <button className="quiet" disabled={prevDay} onClick={() => open('task', { assignDay: day })}>
               <Plus />
               添加任务
             </button>
@@ -897,6 +900,7 @@ export function Stats() {
           </div>
         </div>
       </section>
+      <ReviewPanel day={sel} />
       <div className="dual mt">
         <section className="panel">
           <h2>各科训练进度</h2>

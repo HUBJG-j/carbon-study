@@ -57,18 +57,20 @@ def possible_terms(text):
     return proposed if proposed != text else None
 
 
-def unit(index, total, loc, text, start=None, end=None, sub=None):
+def unit(index, total, loc, text, start=None, end=None, sub=None, preserve=False):
     pieces = []
     for t, a, b in sub if sub is not None else [(text, start, end)]:
-        t = t.replace("\x00", "").strip()
+        t = t.replace("\x00", "")
+        if not preserve:
+            t = t.strip()
         while t:
             cut = min(len(t), 720)
             if cut < len(t):
                 z = max(t.rfind(sign, 300, cut) for sign in ("\n", "。", "！", "；", ". ", "？"))
                 if z > 0:
                     cut = z + 1
-            p = t[:cut].strip()
-            if p:
+            p = t[:cut] if preserve else t[:cut].strip()
+            if p.strip():
                 pieces.append(
                     {
                         "loc": loc if a is None else clock(a) + " – " + clock(b),
@@ -78,7 +80,7 @@ def unit(index, total, loc, text, start=None, end=None, sub=None):
                         "suggestion": possible_terms(p) if a is not None else None,
                     }
                 )
-            t = t[cut:].lstrip()
+            t = t[cut:] if preserve else t[cut:].lstrip()
     send(unit=index, total=max(total, index), parts=pieces)
 
 
@@ -120,7 +122,7 @@ def sections(text, skip, code=False):
         blocks.append((title, start, len(lines), "\n".join(current)))
     for i, (title, start, end, t) in enumerate(blocks, 1):
         if i > skip:
-            unit(i, len(blocks), f"{title} · 第 {start}–{end} 行", t)
+            unit(i, len(blocks), f"{title} · 第 {start}–{end} 行", t, preserve=code)
 
 
 engine = None
@@ -280,7 +282,12 @@ def office(p, kind, skip):
             import xlrd
 
             book = xlrd.open_workbook(file_contents=p.read_bytes(), on_demand=True)
-            sheets = [(s.name, (s.row_values(k) for k in range(s.nrows))) for s in book.sheets()]
+
+            def sheet_rows(sheet):
+                for k in range(sheet.nrows):
+                    yield sheet.row_values(k)
+
+            sheets = [(s.name, sheet_rows(s)) for s in book.sheets()]
         else:
             import openpyxl
 

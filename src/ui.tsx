@@ -28,9 +28,13 @@ import {
   type Version,
   type Memory,
   type Checkpoint,
+  type StudyTimer,
 } from '../shared.ts'
 export type Item = Record<string, any>
 export type Data = {
+  events?: boolean
+  timer?: StudyTimer | null
+  serverTime: number
   syncTag?: string
   today: string
   courses: Course[]
@@ -47,9 +51,16 @@ export type Data = {
   proposals: Item[]
   engines: Item
 }
-export type Hist = { memories: Memory[]; checkpoints: Checkpoint[]; citations: Record<string, Item[]> }
+export type Hist = {
+  memories: Memory[]
+  checkpoints: Checkpoint[]
+  citations: Record<string, Item[]>
+  head?: string
+  branch?: string
+}
 export type DialogState = { type: string; course?: string; task?: string; [key: string]: any }
 export type UI = {
+  reading: { current: Item | null }
   data: Data
   course?: Course
   route: string[]
@@ -132,11 +143,11 @@ export function useHistory(c?: Course) {
   const [value, set] = useState<Hist>({ memories: [], checkpoints: [], citations: {} })
   useEffect(() => {
     let current = true
-    set({ memories: [], checkpoints: [], citations: {} })
+    set((prev) => (prev.branch === c?.branch ? prev : { memories: [], checkpoints: [], citations: {} }))
     if (c)
       api<Hist>('history/' + c.id)
         .then((v) => {
-          if (current) set(v)
+          if (current && v.branch === c.branch) set(v)
         })
         .catch((e) => {
           if (current) notice(e.message)
@@ -145,7 +156,9 @@ export function useHistory(c?: Course) {
       current = false
     }
   }, [c?.id, c?.head])
-  return value
+  return value.branch === c?.branch
+    ? value
+    : { memories: [] as Memory[], checkpoints: [] as Checkpoint[], citations: {} as Record<string, Item[]> }
 }
 export function Heading({
   title,
@@ -281,6 +294,8 @@ export function Modal({
   size?: string
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const onClose = useRef(close)
+  onClose.current = close
   useEffect(() => {
     const back = document.activeElement as HTMLElement,
       el = ref.current
@@ -289,7 +304,7 @@ export function Modal({
     function key(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         e.preventDefault()
-        close()
+        onClose.current()
       }
       if (e.key === 'Tab' && el) {
         const list = [
@@ -427,7 +442,7 @@ export function TaskRow({
         title={done ? '已完成，查看详情' : '记录完成'}
         aria-label={(done ? '查看' : '完成 ') + t.title}
         onClick={
-          done
+          done || data.timer?.task === t.id
             ? () => go('task', c.id, t.id)
             : onCheck || (() => open('log', { course: c.id, task: t.id, amount: n }))
         }

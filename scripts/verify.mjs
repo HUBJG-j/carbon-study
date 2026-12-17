@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 const node = process.execPath
+// A verification run must not clear assets being served by the installed application.
+if (process.argv.includes('--full')) process.env.CML_STAGE = '1'
 function run(program, ...args) {
   const result = spawnSync(program, args, {
     stdio: 'inherit',
@@ -29,9 +31,11 @@ if (process.argv.includes('--full')) {
   )
   run(python, '-B', 'scripts/models.py')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/browser.ts')
+  run(node, '--disable-warning=ExperimentalWarning', 'tests/journey.ts')
   process.env.CML_FAST_CHECK = '1'
   run(node, '--disable-warning=ExperimentalWarning', 'tests/performance.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/readers.ts')
+  run(node, 'scripts/deploy.mjs', '--check')
   if (process.platform === 'win32')
     run(
       'pwsh.exe',

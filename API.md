@@ -11,12 +11,12 @@
 
 | 工具 | 除课程、路线以外的参数 | 行为 |
 |---|---|---|
-| get_learning_context | task?, query? | 返回当前任务、全课进度、近期学习记录、按层挑选的记忆以及可访问的资料版本 |
+| get_learning_context | task?, query?, taskOffset? | 返回当前任务、全课进度、近期学习记录、按层挑选的记忆以及可访问的资料版本；每批 100 项，读取 nextTaskOffset 可继续 |
 | resume_learning | checkpoint?, task? | 获取当前或本路线祖先节点的上下文，不切换真实进度 |
 | search_memory | task?, query?, layer?, before?, includeSuperseded? | 返回最多 60 条记忆；默认排除已纠正记录 |
 | search_materials | query, limit? | 关键词及本机语义检索，返回 version、ord、loc、start、end 和正文 |
-| read_material | version, page?, start?, end?, from?, limit? | 按页、幻灯片或时间区间读取片段；时间单位秒，from 为 1 起始序号 |
-| append_memory | layer, text, task?, source? | 新增待核对的教学记录；source 是来源编号数组 |
+| read_material | version, section?, page?, start?, end?, from?, limit? | 按章节标题、工作表、页、幻灯片或时间区间读取片段；时间单位秒，from 为 1 起始序号 |
+| append_memory | layer, text, task?, source? | 新增待核对的教学记录；source 是来源编号数组，片段引用须能在本路线核实 |
 | create_checkpoint | label | 创建本路线的命名节点 |
 | add_material | name, text 或 base64, task?, id?, previous? | 保存新资料；传 id 时必须同时传前一版本号，保留旧版；大文件用平台上传 |
 | update_progress | task, credit, minutes, mastery?, detail? | 计划完成量与实际分钟分别记录，等待本人确认 |
@@ -25,6 +25,8 @@
 记忆层为「原始、过程、知识、能力、偏好、课程、接力」。任务编号来自上下文的 tasks；资料引用可用 `part:<version>:<ord>`。每个 slots 元素包含 `course`、`task`、`day`（YYYY-MM-DD）、`minutes`、`locked`。待确认响应不是已完成；用户拒绝后不要自动重试。
 
 建议流程：先读上下文，按学生问题检索资料，再取原文核对出处；教学结束后另行追加接力记忆，明确下一步和待解决问题。请勿把助手推断写成学生已确认的事实。接口没有删除原件、切换账号、读取任意电脑文件或执行命令的功能。
+
+上下文的 priorityMemory 和 recalledMemory 分别列出本次带入的置顶和关联记录编号，milestones 提供当前路线的书签；recordCount / shown 区分全量与本次实际挑选的数量。较长记录可能只返回关键窗口，全文从 search_memory 核实。更正后的教学记忆优先于被纠正的原话。归档课程与非活动路线暂停外部访问，恢复后仍受原有效期约束。
 
 ## 桌面助手
 

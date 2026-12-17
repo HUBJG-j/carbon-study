@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomInt } from 'node:crypto'
 import { Readable } from 'node:stream'
+import { gzip } from 'node:zlib'
+import { promisify } from 'node:util'
 import Fastify, { type FastifyRequest } from 'fastify'
 import multipart from '@fastify/multipart'
 import assets from '@fastify/static'
@@ -24,13 +26,14 @@ import { Library, mimeFor } from './library.ts'
 import { Backups } from './backup.ts'
 import { Vault } from './vault.ts'
 import { Teaching } from './teaching.ts'
-import { decide, invoke, specs, type Grant, type Name } from './tools.ts'
+import { decide, invoke, specs, visible, type Grant, type Name } from './tools.ts'
 import { dayKey } from '../shared.ts'
 import { lookupTail, privateAccess } from './network.ts'
 import { saveRouteCopies, exportRoute, teachingNotes } from './export.ts'
 import { earlyDigest } from './bootstrap.ts'
 
 const arg = (a: any) => a as Row
+const zipJSON = promisify(gzip)
 const getCookie = (req: FastifyRequest) =>
   (req.headers.cookie || '')
     .split(/;\s*/)
@@ -50,7 +53,7 @@ export async function createApp(cfg: Config) {
     connectionTimeout: 0,
     routerOptions: { maxParamLength: 120 },
   })
-  const dist = path.join(base, 'dist')
+  const dist = path.join(base, cfg.test && process.env.CML_STAGE === '1' ? 'verification/stage-dist' : 'dist')
   await app.register(multipart, { limits: { fileSize: 32 * 1024 ** 3, files: 1, fields: 0, parts: 2 } })
   await app.register(assets, {
     root: fs.existsSync(dist) ? dist : path.join(base, 'public'),
@@ -82,6 +85,29 @@ export async function createApp(cfg: Config) {
   }
   const owner = (r: FastifyRequest) => check(local(r), '此操作只能在本机管理页面进行', 403)
   let tail = cfg.tailURL || ''
+  // Windows can start the learning service before the VPN is ready. Never delay
+  // local startup, auto-enable Serve, or rely on a saved public address.
+  let discovering: Promise<void> | undefined,
+    checkedAt = 0,
+    networkEpoch = 0
+  const discover = () => {
+    if (cfg.test || cfg.tailURL) return Promise.resolve()
+    if (discovering) return discovering
+    const epoch = networkEpoch
+    checkedAt = Date.now()
+    discovering = lookupTail(cfg.port, cfg.tailscale)
+      .then((v) => {
+        if (epoch === networkEpoch) tail = v.url
+      })
+      .finally(() => {
+        discovering = undefined
+      })
+    return discovering
+  }
+  if (!cfg.test)
+    app.addHook('onListen', async () => {
+      void discover()
+    })
   let pin: { digest: string; expires: number; remaining: number } | undefined
   const grantFor = (token: string | undefined) => {
     if (!token || token.length > 128) return undefined
@@ -91,6 +117,38 @@ export async function createApp(cfg: Config) {
       Date.now(),
     )
   }
+  // A stream carries only a revision number. All actual content still goes through
+  // the authenticated snapshot endpoint; a revoked client never receives a new snapshot.
+  const clients = new Set<{ grant: Grant; send: (payload: string) => void; end: () => void }>()
+  let changePending = false
+  d.onCommit = () => {
+    if (changePending || !clients.size) return
+    changePending = true
+    setImmediate(() => {
+      changePending = false
+      if (!d.db.isOpen || !clients.size) return
+      const rev = d.rev()
+      for (const client of clients) client.send('data: ' + rev + '\n\n')
+    })
+  }
+  function dropClient(id: string) {
+    for (const client of clients)
+      if (client.grant.id === id) {
+        client.send('event: revoke\ndata: expired\n\n')
+        client.end()
+      }
+  }
+  const heartbeat = setInterval(() => {
+    for (const client of clients) {
+      if (client.grant.expires <= Date.now()) dropClient(client.grant.id)
+      else client.send(': cml\n\n')
+    }
+  }, 25000)
+  heartbeat.unref()
+  app.addHook('preClose', async () => {
+    clearInterval(heartbeat)
+    for (const client of clients) client.end()
+  })
   const give = (
     label: string,
     scope: string,
@@ -141,6 +199,11 @@ export async function createApp(cfg: Config) {
     )
     const here = local(r)
     if (!here) {
+      const hostname = r.headers.host || ''
+      if (/^[a-z0-9.-]+\.ts\.net(?::\d+)?$/i.test(hostname)) {
+        if (!tail && discovering) await discovering
+        else if (Date.now() - checkedAt > (tail ? 60000 : 3000)) await discover()
+      }
       check(tail, '手机入口尚未配置', 403)
       const target = new URL(tail)
       check(
@@ -185,7 +248,35 @@ export async function createApp(cfg: Config) {
       )
     res.code(code).send({ error: message })
   })
-  app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: '1.0.0' }))
+  // Compress only learning view payloads. Credential and pairing responses stay uncompressed,
+  // and files/ranges, event streams and small unchanged responses are left untouched.
+  app.addHook('onSend', async (r, res, payload) => {
+    if (typeof payload !== 'string' || payload.length < 4096 || res.statusCode !== 200) return payload
+    const route = r.routeOptions.url || ''
+    if (
+      !/^\/api\/(state|history\/|parts\/|checkpoint\/|library\/search|search$|teach\/preview|note\/|material\/compare|session$|action$)/.test(
+        route,
+      )
+    )
+      return payload
+    if (
+      !String(res.getHeader('content-type')).includes('application/json') ||
+      res.hasHeader('content-encoding') ||
+      res.hasHeader('set-cookie')
+    )
+      return payload
+    const accepts = (r.headers['accept-encoding'] || '')
+      .split(',')
+      .some((s) => /^\s*gzip\s*(?:;\s*q=(?:1(?:\.0+)?|0\.[0-9]*[1-9]\d*))?\s*$/i.test(s))
+    if (!accepts) return payload
+    const buf = await zipJSON(Buffer.from(payload), { level: 4 })
+    res
+      .header('Vary', 'Accept-Encoding')
+      .header('Content-Encoding', 'gzip')
+      .header('Content-Length', buf.length)
+    return buf
+  })
+  app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: '1.1.0' }))
   app.post('/api/local-stop', async (r) => {
     owner(r)
     check(halt && r.headers['x-cml-stop'] === halt, '未授权的停止操作', 403)
@@ -202,6 +293,7 @@ export async function createApp(cfg: Config) {
     [generation, dayKey(), d.get('SELECT total_changes() AS n')!.n, bk.busy].join(':')
   const state = (r: FastifyRequest) => ({
     ...d.snapshot(),
+    events: !cfg.noEvents,
     syncTag: stateVersion(),
     local: local(r),
     accessVersion: local(r) ? d.kv('accessVersion', '') : '',
@@ -243,12 +335,40 @@ export async function createApp(cfg: Config) {
     return success()
   })
   app.post('/api/logout', async (r, res) => {
+    const current = grantFor(getCookie(r))
     d.run('DELETE FROM grants WHERE digest=?', hash(getCookie(r) || ''))
+    if (current) dropClient(current.id)
     d.set('accessVersion', uid())
     res.header('Set-Cookie', 'cml_sid=; Path=/; HttpOnly; Max-Age=0; SameSite=Strict')
     return { ok: true }
   })
   app.get('/api/state', async (r) => (arg(r.query).since === stateVersion() ? { unchanged: true } : state(r)))
+  app.get('/api/changes', async (r, res) => {
+    const grant = grantFor(getCookie(r))
+    check(!cfg.noEvents && grant, '当前环境未启用变化通知', 404)
+    check(clients.size < 48, '打开的训练台页面过多，请关闭不用的标签页', 429)
+    const raw = res.raw
+    res.hijack()
+    raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'private, no-store, no-transform',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    const client = {
+      grant,
+      send: (s: string) => {
+        if (!raw.destroyed && !raw.writableEnded) raw.write(s)
+      },
+      end: () => {
+        clients.delete(client)
+        if (!raw.writableEnded) raw.end()
+      },
+    }
+    raw.once('close', () => clients.delete(client))
+    clients.add(client)
+    client.send('retry: 5000\ndata: ' + d.rev() + '\n\n')
+  })
   app.post('/api/action', async (r) => {
     const a = arg(r.body)
     try {
@@ -265,10 +385,14 @@ export async function createApp(cfg: Config) {
       memories = d.memories(c)
     const citations = Object.fromEntries(
       memories
-        .filter((m) => m.role === 'assistant' && m.layer === '原始')
-        .map((m) => [m.id, d.kv('citations:' + m.id, [])]),
+        .filter(
+          (m) =>
+            m.source.some((s) => s.startsWith('part:')) || (m.role === 'assistant' && m.layer === '原始'),
+        )
+        .map((m) => [m.id, d.kv('citations:' + m.id, [])])
+        .filter(([, v]) => v.length),
     )
-    return { memories, citations, checkpoints: d.checkpoints(c.id) }
+    return { memories, citations, checkpoints: visible(d, c), branch: c.branch, head: c.head }
   })
   app.get('/api/checkpoint/:course/:id', async (r) => {
     const { course, id } = arg(r.params)
@@ -311,9 +435,15 @@ export async function createApp(cfg: Config) {
     }
   })
   app.post('/api/text', async (r) => {
-    const a = arg(r.body),
-      body = Buffer.from(txt(a.content, 1000000, true))
-    return lib.importStream(a, txt(a.name, 180, true) + '.md', Readable.from([body]), body.length)
+    const a = arg(r.body)
+    txt(a.content, 1000000, true)
+    const body = Buffer.from(a.content, 'utf8')
+    return lib.importStream(
+      a,
+      txt(a.name, 180, true).replace(/\.(md|markdown)$/i, '') + '.md',
+      Readable.from([body]),
+      body.length,
+    )
   })
   app.post('/api/queue', async (r) => {
     const a = arg(r.body)
@@ -321,26 +451,50 @@ export async function createApp(cfg: Config) {
     return { ok: true }
   })
   app.post('/api/correct', async (r) => lib.correct(arg(r.body)))
+  app.post('/api/material/compare', async (r) => {
+    const a = arg(r.body)
+    return lib.compare(d.course(a.course), txt(a.left, 64, true), txt(a.right, 64, true), a.from ?? 1)
+  })
+  app.post('/api/material/restore', async (r) => lib.restore(arg(r.body)))
   app.post('/api/search', async (r) => {
     const a = arg(r.body),
       c = d.course(a.course)
     return lib.search(c, a.q, 32, a.semantic !== false, a.version)
   })
+  app.post('/api/library/search', async (r) => lib.searchActive(arg(r.body)))
   function source(r: FastifyRequest) {
     const { course, id } = arg(r.params)
     const c = d.course(course)
     d.resolve(c, id)
     return d.version(id)
   }
+  app.get('/api/note/:course/:id', async (r) => {
+    const v = source(r)
+    check(
+      /\.(md|markdown)$/i.test(v.name) && v.size <= 4_000_000,
+      '仅支持在训练台编辑小于 4 MB 的 Markdown 笔记',
+    )
+    const edited = d.kv('corrected:' + v.id, false)
+    const content = edited
+      ? lib
+          .parts(v.id, 1, -1)
+          .map((p) => p.body)
+          .join('\n\n')
+      : await fs.promises.readFile(lib.path(v.hash), 'utf8')
+    check(content.length <= 1_000_000, '这份笔记较长，请下载后分段编辑')
+    return { content, edited }
+  })
   app.get('/api/parts/:course/:id', async (r) => {
     const v = source(r),
       from = int(Number(arg(r.query).from || 1), 1, 50000000)
     const c = d.course(arg(r.params).course)
     return {
       version: v,
+      originalURL: d.kv('web:' + v.id, ''),
+      restoredFrom: d.kv('restoredFrom:' + v.id, ''),
       rows: lib.parts(v.id, from, 60),
       units: d.kv('units:' + v.id, 1),
-      position: d.kv('position:' + c.branch + ':' + v.id, null),
+      position: d.position(c, v.id),
     }
   })
   app.post('/api/position', async (r) => {
@@ -348,11 +502,7 @@ export async function createApp(cfg: Config) {
       c = d.course(a.course)
     d.resolve(c, a.id)
     check(c.branch === a.branch, '分支切换后不再更新原有阅读位置', 409)
-    d.set('position:' + c.branch + ':' + a.id, {
-      ord: int(a.ord, 1, 50000000),
-      page: int(a.page, 1, 20000),
-      second: int(a.second, 0, 8640000),
-    })
+    d.recordPosition(c, a.id, a)
     return { ok: true }
   })
   app.get('/api/preview/:course/:id/:page', async (r, res) => {
@@ -387,7 +537,7 @@ export async function createApp(cfg: Config) {
   app.post('/api/teach/preview', async (r) => {
     const a = arg(r.body),
       c = d.course(a.course)
-    return teach.prepare(c, a.task, txt(a.question, 12000, true), a.materials || [])
+    return teach.prepare(c, a.task, txt(a.question, 12000, true), a.materials || [], a.anchor)
   })
   app.get('/api/teach/health', async () => teach.health())
   app.post('/api/teach/manual', async (r) => teach.manual(arg(r.body)))
@@ -404,10 +554,12 @@ export async function createApp(cfg: Config) {
   })
   app.get('/api/settings', async (r) => {
     owner(r)
+    if (discovering && !tail) await discovering
     return {
       main: d.cfg.home,
       backup: bk.info(),
       lastRecovery: d.kv('lastRecovery', ''),
+      recoveryReport: d.kv('recoveryReport', null),
       lastDevicePair: d.kv('lastDevicePair', ''),
       grants: d.all(
         "SELECT id,label,scope,course,branch,expires FROM grants WHERE scope!='owner' AND expires>? ORDER BY rowid DESC",
@@ -423,11 +575,13 @@ export async function createApp(cfg: Config) {
   app.post('/api/settings/network', async (r) => {
     owner(r)
     const a = arg(r.body || {})
+    networkEpoch++
     const x =
       a.confirm === true && typeof a.enable === 'boolean'
         ? await privateAccess(d.cfg, a.enable)
         : await lookupTail(d.cfg.port, d.cfg.tailscale)
     tail = x.url
+    checkedAt = Date.now()
     if (!tail) pin = undefined
     return x
   })
@@ -453,6 +607,7 @@ export async function createApp(cfg: Config) {
     const a = arg(r.body)
     check(a.confirm === true, '请确认撤销')
     d.run("DELETE FROM grants WHERE id=? AND scope!='owner'", txt(a.id, 64, true))
+    dropClient(a.id)
     d.set('accessVersion', uid())
     return { ok: true }
   })

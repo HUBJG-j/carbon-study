@@ -17,7 +17,7 @@ export function exportRoute(d: Lab, c: Course) {
     schema: 'cml.route/1',
     generated: now(),
     route: branches.find((b) => b.id === c.branch),
-    state,
+    state: { ...state, positions: d.positions(c) },
     versions,
     history: timeline,
     records: notes,
@@ -59,6 +59,10 @@ export function teachingNotes(d: Lab, c: Course) {
         (m.tags ? ' · ' + m.tags : '') +
         (m.note ? '\n  ' + m.note : ''),
     ),
+    '## 阅读书签',
+    ...(c.bookmarks || []).map(
+      (b) => '- ' + b.label + ' · ' + b.version + '#' + b.ord + ' · 页 ' + b.page + ' · ' + b.second + ' 秒',
+    ),
     '## 学习记录',
     ...c.logs.map(
       (l) => '- ' + l.day + ' · ' + l.minutes + ' 分钟 · ' + (l.detail || '完成 ' + l.credit + ' 分钟计划量'),
@@ -68,7 +72,13 @@ export function teachingNotes(d: Lab, c: Course) {
   for (const m of notes) {
     const cites = d.kv<Row[]>('citations:' + m.id, [])
     sections.push(
-      '### ' + m.layer + ' · ' + (m.confirmed ? '本人记录' : '待核对') + ' · ' + m.at,
+      '### ' +
+        (c.pinned?.includes(m.id) ? '置顶 · ' : '') +
+        m.layer +
+        ' · ' +
+        (m.confirmed ? '本人记录' : '待核对') +
+        ' · ' +
+        m.at,
       '记录：' + m.id + (m.task ? ' · 任务：' + m.task : '') + (m.agent ? ' · 来源：' + m.agent : ''),
       m.text,
     )

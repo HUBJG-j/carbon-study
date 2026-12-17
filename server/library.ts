@@ -283,8 +283,6 @@ export class Library {
       const sum = digest.digest('hex'),
         dest = this.path(sum)
       fs.mkdirSync(path.dirname(dest), { recursive: true })
-      if (!fs.existsSync(dest)) fs.renameSync(temp, dest)
-      else check(fs.statSync(dest).size === size, '原件存储校验失败，请检查磁盘')
       const result = d.tx(() => {
         const c = d.course(before.id)
         check(c.branch === before.branch, '上传过程中切换了分支，未关联文件', 409)
@@ -312,9 +310,13 @@ export class Library {
           c.materials.push(m)
         }
         const prev = m.versions.at(-1)
-        if (prev && d.version(prev).hash === sum && !a.force)
+        if (!fs.existsSync(dest)) fs.renameSync(temp, dest)
+        else check(fs.statSync(dest).size === size, '原件存储校验失败，请检查磁盘')
+        if (prev && d.version(prev).hash === sum && !a.force && !d.kv('corrected:' + prev, false))
           return { id: m.id, version: prev, duplicate: true, hash: sum }
         const id = uid()
+        if (a.url) d.set('web:' + id, link(a.url))
+        if (prev) m.url = a.url ? link(a.url) : undefined
         if (['audio', 'video'].includes(kind)) {
           d.set('engine:' + id, a.engine === 'sense' ? 'sense' : 'whisper')
           d.set(
@@ -425,6 +427,7 @@ export class Library {
         )
       }
     } finally {
+      if (!this.closed) d.contentChanged()
       this.current = undefined
       this.kick()
     }
@@ -523,7 +526,19 @@ export class Library {
           .join('\n\n'),
     )
     if (['audio', 'video', 'subtitle'].includes(v.kind)) {
-      const stamp = (s: number) => new Date(Math.round(s * 1000)).toISOString().slice(11, 23)
+      const stamp = (s: number) => {
+        const ms = Math.round(s * 1000)
+        const two = (n: number) => String(n).padStart(2, '0')
+        return (
+          [
+            two(Math.floor(ms / 3600000)),
+            two(Math.floor(ms / 60000) % 60),
+            two(Math.floor(ms / 1000) % 60),
+          ].join(':') +
+          '.' +
+          String(ms % 1000).padStart(3, '0')
+        )
+      }
       fs.writeFileSync(
         d.where('transcripts', v.id + '.vtt'),
         'WEBVTT\n\n' +
@@ -576,6 +591,8 @@ export class Library {
         'hint:' + old.id + ':' + ord,
       )
       m.versions.push(id)
+      d.set('corrected:' + id, true)
+      if (m.url) d.set('web:' + id, m.url)
       d.set('units:' + id, d.kv('units:' + old.id, 1))
       d.set('parsed:' + id, true)
       d.save(c, '校订正文 · ' + m.name, true)
@@ -583,6 +600,112 @@ export class Library {
     })
     this.kick()
     return { version: id }
+  }
+  compare(c: Course, left: string, right: string, start = 1) {
+    const m = this.lab.resolve(c, left)
+    check(m.versions.includes(right), '只能比较同一资料在当前路线中的版本')
+    const offset = int(start, 1, 50000000)
+    const a = this.lab.version(left),
+      b = this.lab.version(right)
+    const leftRows = this.parts(left, offset, 40),
+      rightRows = this.parts(right, offset, 40)
+    const differences = []
+    for (let n = 0; n < Math.max(leftRows.length, rightRows.length); n++) {
+      const previous = leftRows[n],
+        current = rightRows[n]
+      if (previous?.body !== current?.body || previous?.loc !== current?.loc)
+        differences.push({ ord: offset + n, previous, current })
+    }
+    return {
+      left: a,
+      right: b,
+      differences,
+      total: Math.max(a.parts, b.parts),
+      sameOriginal: a.hash === b.hash,
+      from: offset,
+    }
+  }
+  restore(a: Row) {
+    const d = this.lab
+    const id = d.tx(() => {
+      d.assertRev(a.revision)
+      const c = d.course(a.course)
+      check(c.branch === a.branch && a.confirm === true, '请核对当前路线并确认恢复', 409)
+      const m = d.resolve(c, a.version),
+        old = d.version(a.version)
+      check(m.versions.at(-1) !== old.id, '已经是最新版本')
+      check(['ready', 'empty', 'partial', 'stored'].includes(old.status), '请先完成所选版本的解析')
+      check(fs.existsSync(this.path(old.hash)), '原件暂时不可用，未修改资料')
+      const id = uid()
+      d.run(
+        'INSERT INTO versions(id,course,name,size,hash,kind,at,status,message) VALUES(?,?,?,?,?,?,?,?,?)',
+        id,
+        c.id,
+        old.name,
+        old.size,
+        old.hash,
+        old.kind,
+        now(),
+        old.status === 'stored' ? 'stored' : 'queued',
+        '从历史版本恢复',
+      )
+      d.run(
+        'INSERT INTO parts(version,ord,loc,body,start,end,vector) SELECT ?,ord,loc,body,start,end,vector FROM parts WHERE version=?',
+        id,
+        old.id,
+      )
+      d.run(
+        'INSERT INTO kv(k,v) SELECT replace(k,?,?),v FROM kv WHERE k LIKE ?',
+        'hint:' + old.id + ':',
+        'hint:' + id + ':',
+        'hint:' + old.id + ':%',
+      )
+      for (const prefix of ['units:', 'cursor:', 'corrected:', 'engine:', 'vocab:', 'web:']) {
+        const payload = d.kv<unknown>(prefix + old.id, undefined)
+        if (payload !== undefined) d.set(prefix + id, payload)
+      }
+      d.set('restoredFrom:' + id, old.id)
+      d.set('parsed:' + id, true)
+      const original = m.versions.indexOf(old.id) + 1
+      m.versions.push(id)
+      m.url = d.kv<string | undefined>('web:' + id, undefined)
+      d.save(c, '从 V' + original + ' 恢复为 V' + m.versions.length + ' · ' + m.name.slice(0, 190), true)
+      return id
+    })
+    this.kick()
+    return { version: id }
+  }
+  async searchActive(input: Row) {
+    const query = txt(input.q, 240, true),
+      d = this.lab
+    const groups: Record<string, string[]> = {
+      文档: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'text', 'code'],
+      图片: ['image'],
+      音视频: ['audio', 'video', 'subtitle'],
+      其他: ['file', 'web'],
+    }
+    const category = txt(input.kind, 12) || '全部'
+    check(category === '全部' || Object.hasOwn(groups, category), '未识别的资料类型')
+    const courses = d.courses().filter((c) => !input.course || c.id === input.course)
+    if (!courses.length) return { hits: [], semantic: false }
+    const lookup = new Map<string, { course: string; title: string }>()
+    const all = courses.flatMap((c) =>
+      c.materials.filter((m) => {
+        if (input.task && m.task !== input.task) return false
+        const v = m.versions.at(-1)!
+        if (category !== '全部' && !groups[category].includes(d.version(v).kind)) return false
+        lookup.set(v, { course: c.id, title: c.title })
+        return true
+      }),
+    )
+    const result = await this.search({ ...courses[0], materials: all }, query, 60, input.semantic !== false)
+    for (const c of courses)
+      check(
+        d.get('SELECT branch FROM courses WHERE archived=0 AND id=?', c.id)?.branch === c.branch,
+        '检索期间课程路线发生变化，请重试',
+        409,
+      )
+    return { ...result, hits: result.hits.map((h) => ({ ...h, ...lookup.get(h.version) })) }
   }
   async search(c: Course, q: string, limit = 16, semantic = true, filter?: string) {
     q = txt(q, 240, true)

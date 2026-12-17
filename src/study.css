@@ -1,0 +1,271 @@
+.timebar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border: 1px solid #b8d0bc;
+  border-radius: 14px;
+  background: #e9f2e5;
+  color: #245943;
+  padding: 11px 16px;
+  margin-bottom: 20px;
+}
+.timebar.paused {
+  background: #f6f1e3;
+  border-color: #e3d9bd;
+  color: #715d32;
+}
+.timebar .digits {
+  font-variant-numeric: tabular-nums;
+  font-size: 19px;
+  letter-spacing: 0.04em;
+  font-weight: 650;
+}
+.time-title {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+}
+.time-title span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.timebar .finish {
+  background: #fffefa;
+  border: 1px solid #cbd9c9;
+}
+.studyresume .pre {
+  margin-top: 6px;
+  font-size: 15px;
+}
+.studyresume .line svg {
+  width: 16px;
+  height: 16px;
+  color: var(--green);
+}
+.bookmarks {
+  max-height: 195px;
+  overflow: auto;
+  margin-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.bookmarks .quiet {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.bookmarks .row {
+  padding: 4px 0;
+}
+.record.pinned {
+  background: linear-gradient(to right, #eef4e9, transparent);
+  border-radius: 10px;
+  padding: 15px;
+  margin-top: 10px;
+}
+.rich-note {
+  overflow-wrap: anywhere;
+}
+.rich-note .markdown {
+  padding: 4px 0;
+  font-size: 15px;
+}
+.studyresume > p {
+  font-size: 13px;
+}
+.tutor .empty .stack {
+  gap: 6px;
+}
+.tutor .chat .quiet {
+  padding: 5px;
+  font-size: 12px;
+}
+.tutor .citations {
+  max-height: 176px;
+  overflow: auto;
+}
+.tutor .citations button {
+  min-height: 32px;
+}
+.diff-list {
+  max-height: 40vh;
+  overflow-y: auto;
+  margin-top: 13px;
+}
+.difference {
+  min-width: 0;
+  padding: 12px;
+  border-radius: 9px;
+  background: #f6efe7;
+}
+.difference.added {
+  background: #eaf3e8;
+}
+.difference .pre {
+  font-size: 13px;
+  margin-top: 5px;
+}
+.diff-list article {
+  margin-bottom: 10px;
+  align-items: stretch;
+}
+.laststudy {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 19px;
+  background: #f1f5ec;
+  border: 1px solid #dae5d6;
+  border-radius: 15px;
+  text-align: left;
+  min-width: 0;
+  width: 100%;
+}
+.laststudy:hover {
+  background: #e9f2e6;
+}
+.laststudy small,
+.laststudy b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.laststudy b {
+  font-size: 15px;
+  margin-top: 3px;
+}
+.laststudy .lastpos {
+  color: var(--mid);
+  font-weight: 400;
+  font-size: 13px;
+}
+.planwarning summary {
+  color: #77512b;
+  font-weight: 550;
+}
+.planwarning summary svg {
+  width: 16px;
+  margin-right: 4px;
+}
+.planwarning p {
+  margin-top: 7px;
+}
+.weekchart {
+  display: flex;
+  gap: 7px;
+  justify-content: space-evenly;
+  align-items: stretch;
+  padding: 20px 0 3px;
+}
+.barcell {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  text-align: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.barcell span {
+  font-size: 12px;
+  color: var(--green);
+}
+.barcell > div {
+  height: 98px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.barcell i {
+  border-radius: 5px 5px 2px 2px;
+  min-width: 10px;
+  width: 52%;
+  max-width: 42px;
+}
+.barcell small {
+  font-size: 11px;
+}
+.reviewlog {
+  max-height: 204px;
+  overflow: auto;
+}
+.reviewlog .line > small {
+  text-align: right;
+}
+.queuepanel {
+  margin-bottom: 18px;
+}
+.queuepanel .filetext {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 130px;
+  gap: 4px;
+}
+.queuepanel .filetext > b,
+.queuepanel .filetext > small {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 660px) {
+  .laststudy {
+    padding: 13px 14px;
+    gap: 10px;
+  }
+  .laststudy .lastpos {
+    display: none;
+  }
+  .laststudy .textbtn {
+    margin-left: auto;
+  }
+  .weekchart {
+    gap: 4px;
+  }
+  .diff-list .two {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .timebar {
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    margin-bottom: 14px;
+  }
+  .timebar .digits {
+    font-size: 19px;
+  }
+  .timebar > .inline {
+    width: 100%;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .timebar .finish {
+    flex: 1;
+  }
+  .studyresume .actions {
+    gap: 0;
+  }
+  .studyresume .quiet {
+    padding: 4px 6px;
+  }
+  .record.pinned {
+    padding: 13px 10px;
+  }
+  .record .inline small {
+    max-width: 100%;
+  }
+}
+.inline-cite {
+  display: inline-flex;
+  vertical-align: baseline;
+  background: #e5efe1;
+  color: #24573e;
+  padding: 0 5px;
+  border-radius: 5px;
+  font: 600 12px/1.55 var(--mono);
+  margin: 0 2px;
+}
+.inline-cite:hover {
+  outline: 1px solid #9dbda3;
+}

@@ -3,7 +3,17 @@ import path from 'node:path'
 import { randomBytes, randomUUID, createHash } from 'node:crypto'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
-import { colors, dayKey, validDay, layers, plan, validateSlots } from '../shared.ts'
+import {
+  colors,
+  dayKey,
+  validDay,
+  layers,
+  plan,
+  validateSlots,
+  elapsedSeconds,
+  type StudyTimer,
+  type Position,
+} from '../shared.ts'
 import type {
   Course,
   State,
@@ -41,6 +51,7 @@ export type Config = {
   test?: boolean
   workers?: boolean
   local?: string
+  noEvents?: boolean
 }
 export function config(): Config {
   const file = process.env.CML_CONFIG || path.join(runtime, 'config.json')
@@ -213,6 +224,10 @@ export class Lab {
     if (important) this.set('urgent', true)
     this.onCommit?.(important)
   }
+  contentChanged() {
+    // Derived content and reading position get backed up without invalidating an open task editor.
+    this.set('contentRevision', this.kv('contentRevision', 0) + 1)
+  }
   budget() {
     return this.kv<Schedule>('schedule', { weekday: 120, weekend: 240, exceptions: {} })
   }
@@ -222,7 +237,13 @@ export class Lab {
     if (cached) return structuredClone(cached)
     const row = this.get('SELECT body FROM checkpoints WHERE id=? AND course=?', cp, course)
     check(row, '未找到该课程的存档', 404)
-    const value = JSON.parse(inflateRawSync(row.body).toString('utf-8'))
+    // Defaults must come from the selected checkpoint, never the route we are leaving.
+    const value: State = {
+      pinned: [],
+      bookmarks: [],
+      positions: {},
+      ...JSON.parse(inflateRawSync(row.body).toString('utf-8')),
+    }
     if (this.cache.size > 30) this.cache.clear()
     this.cache.set(key, value)
     return structuredClone(value)
@@ -242,6 +263,7 @@ export class Lab {
   }
   save(c: Course, label: string, manual = false) {
     const id = uid()
+    c.positions = this.positions(c)
     const { branch, head, branches, id: cid, ...state } = c
     const encoded = deflateRawSync(Buffer.from(JSON.stringify(state)))
     this.run(
@@ -282,6 +304,97 @@ export class Lab {
     const file = c.materials.find((m) => m.versions.includes(id))
     check(file, '当前分支没有该资料', 404)
     return file
+  }
+  positions(c: Course) {
+    const current: Record<string, Position> = {}
+    const ids = new Set(c.materials.flatMap((m) => m.versions))
+    for (const [v, p] of Object.entries(c.positions || {})) if (ids.has(v)) current[v] = p
+    const prefix = 'position:' + c.branch + ':'
+    for (const row of this.all('SELECT k,v FROM kv WHERE k LIKE ?', prefix + '%')) {
+      const version = row.k.slice(prefix.length)
+      if (ids.has(version)) current[version] = JSON.parse(row.v)
+    }
+    for (const [id, p] of Object.entries(current)) {
+      if (p.task && !c.tasks.some((t) => t.id === p.task)) current[id] = { ...p, task: '' }
+    }
+    return current
+  }
+  position(c: Course, id: string) {
+    return this.kv<Position | null>('position:' + c.branch + ':' + id, c.positions?.[id] || null)
+  }
+  recordPosition(c: Course, v: string, p: Row) {
+    const m = this.resolve(c, v)
+    const task = txt(p.task, 64) || m.task
+    if (task) this.task(c, task)
+    const cursor: Position = {
+      ord: int(p.ord, 1, 50000000),
+      page: int(p.page, 1, 20000),
+      second: int(p.second, 0, 8640000),
+      task,
+    }
+    const prev = this.position(c, v)
+    if (
+      prev &&
+      prev.ord === cursor.ord &&
+      prev.page === cursor.page &&
+      prev.second === cursor.second &&
+      prev.task === cursor.task
+    )
+      return prev
+    const next = { ...cursor, at: now() }
+    this.set('position:' + c.branch + ':' + v, next)
+    this.contentChanged()
+    return next
+  }
+  timer() {
+    return this.kv<StudyTimer | null>('studyTimer', null)
+  }
+  updateTimer(c: Course, a: Row) {
+    const current = this.timer()
+    const stamp = Date.now()
+    const task = this.task(c, a.task)
+    if (a.op === 'timer.start') {
+      check(!current, '已有一项学习计时，请先结束或取消它', 409)
+      const t: StudyTimer = {
+        id: uid(),
+        course: c.id,
+        branch: c.branch,
+        task: task.id,
+        since: stamp,
+        elapsed: 0,
+        updated: stamp,
+      }
+      this.set('studyTimer', t)
+      this.bump()
+      return { timer: t }
+    }
+    check(
+      current &&
+        current.id === a.timerId &&
+        current.course === c.id &&
+        current.branch === c.branch &&
+        current.task === task.id,
+      '计时已改变，请刷新查看',
+      409,
+    )
+    if (a.op === 'timer.discard') {
+      check(a.confirm === true, '请确认放弃这次计时')
+      this.set('studyTimer', null)
+      this.bump()
+      return {}
+    }
+    if (a.op === 'timer.pause') {
+      check(current.since !== null, '这次计时已暂停', 409)
+      current.elapsed = Math.min(86400000, current.elapsed + Math.max(0, stamp - current.since))
+      current.since = null
+    } else if (a.op === 'timer.resume') {
+      check(current.since === null, '这次计时已经开始', 409)
+      current.since = stamp
+    } else throw new Problem('不支持的计时操作')
+    current.updated = stamp
+    this.set('studyTimer', current)
+    this.bump()
+    return { timer: current }
   }
   memories(c: State) {
     if (!c.entries.length) return []
@@ -340,8 +453,16 @@ export class Lab {
     }
     if (old) {
       Object.assign(old, task)
-      if (task.done + c.slots.filter((s) => s.task === task.id).reduce((n, s) => n + s.minutes, 0) > minutes)
-        c.slots = c.slots.filter((s) => s.task !== task.id)
+      let rest = minutes - task.done
+      const existing = c.slots.filter((s) => s.task === task.id)
+      const fixed = existing.filter((s) => s.locked).reduce((sum, s) => sum + s.minutes, 0)
+      check(fixed <= rest, '已锁定的安排超过新的剩余量，请先在训练计划解除对应锁定')
+      rest -= fixed
+      for (const s of existing.filter((s) => !s.locked).sort((a, b) => a.day.localeCompare(b.day))) {
+        s.minutes = Math.min(s.minutes, rest)
+        rest -= s.minutes
+      }
+      c.slots = c.slots.filter((s) => s.minutes > 0)
     } else c.tasks.push(task)
     return task
   }
@@ -353,7 +474,30 @@ export class Lab {
     check(credit || minutes || detail || a.mastery != null, '请填写本次学习内容')
     if (a.mastery != null) t.mastery = int(a.mastery, 0, 100)
     t.done += credit
-    c.logs.push({ id: uid(), task: t.id, day: dayKey(), at: now(), minutes, credit, detail })
+    const from = this.timer()
+    if (a.timerId) {
+      check(
+        from &&
+          from.id === a.timerId &&
+          from.task === t.id &&
+          from.course === c.id &&
+          from.branch === c.branch,
+        '计时已结束或切换，请勿重复记录',
+        409,
+      )
+      this.set('studyTimer', null)
+    }
+    c.logs.push({
+      id: uid(),
+      task: t.id,
+      day: dayKey(),
+      at: now(),
+      minutes,
+      credit,
+      detail,
+      mastery: t.mastery,
+      elapsedSeconds: a.timerId && from ? elapsedSeconds(from) : undefined,
+    })
     let left = credit
     c.slots.sort((x, y) => x.day.localeCompare(y.day))
     for (const slot of c.slots.filter((s) => s.task === t.id)) {
@@ -388,6 +532,9 @@ export class Lab {
       logs: [],
       materials: [],
       slots: [],
+      pinned: [],
+      bookmarks: [],
+      positions: {},
     }
     this.run('INSERT INTO courses(id,branch,created) VALUES(?,?,?)', id, branch, now())
     this.run('INSERT INTO branches(id,course,label) VALUES(?,?,?)', branch, id, '主线')
@@ -398,7 +545,7 @@ export class Lab {
     this.save(c, '建立课程', true)
     return { id, branch, head: c.head }
   }
-  edit(a: Row) {
+  edit(a: Row): { id?: string; head?: string; branch?: string; timer?: StudyTimer } {
     return this.tx(() => {
       this.assertRev(a.revision)
       const op = txt(a.op, 40, true)
@@ -435,8 +582,34 @@ export class Lab {
       }
       const c = this.course(a.course)
       if (a.branch) check(c.branch === a.branch, '学习分支已切换，请刷新', 409)
+      if (op.startsWith('timer.')) return this.updateTimer(c, a)
+      const timer = this.timer()
+      if (
+        timer?.course === c.id &&
+        (['course.archive', 'switch', 'fork'].includes(op) || (op === 'task.remove' && a.task === timer.task))
+      )
+        throw new Problem('这门课有未结束的计时，请先保存或取消这次学习')
       let label = '',
         id = ''
+      const scheduleNew = (added: Task[]) => {
+        if (!a.assignDay) return
+        const day = date(a.assignDay)
+        const newSlots = added.map((t) => ({
+          course: c.id,
+          task: t.id,
+          minutes: t.minutes,
+          locked: true,
+          day,
+        }))
+        const eligible = this.courses().map((row) => (row.id === c.id ? c : row))
+        const assigned = eligible.flatMap((row) => row.slots.filter((s) => s.day === day))
+        try {
+          validateSlots(eligible, this.budget(), dayKey(), [...assigned, ...newSlots])
+        } catch (e) {
+          throw new Problem((e as Error).message + '。可取消「安排在当天」后先保存任务。')
+        }
+        c.slots.push(...newSlots)
+      }
       switch (op) {
         case 'course.update':
           c.title = txt(a.title, 60, true)
@@ -455,13 +628,15 @@ export class Lab {
         case 'task.update': {
           const old = op === 'task.update' ? this.task(c, a.task) : undefined
           const t = this.addTask(c, a, old)
+          if (!old) scheduleNew([t])
           id = t.id
           label = (old ? '编辑 · ' : '新增 · ') + t.title
           break
         }
         case 'task.batch': {
           check(Array.isArray(a.tasks) && a.tasks.length && a.tasks.length <= 500, '请输入 1 至 500 项任务')
-          for (const t of a.tasks) this.addTask(c, t)
+          const added = a.tasks.map((t: Row) => this.addTask(c, t))
+          scheduleNew(added)
           label = '批量添加 ' + a.tasks.length + ' 项任务'
           break
         }
@@ -473,25 +648,95 @@ export class Lab {
           c.materials.forEach((m) => {
             if (m.task === t.id) m.task = ''
           })
+          for (const b of c.bookmarks || []) if (b.task === t.id) b.task = ''
+          for (const [version, p] of Object.entries(this.positions(c)))
+            if (p.task === t.id) this.set('position:' + c.branch + ':' + version, { ...p, task: '' })
           label = '移除任务 · ' + t.title
           break
         }
         case 'task.log': {
+          if (timer && timer.task === a.task)
+            check(timer.id === a.timerId, '此任务正在计时，先从计时栏结束并保存。')
           const t = this.progress(c, a)
           label = (t.done === t.minutes ? '完成 · ' : '学习 · ') + t.title
           break
         }
         case 'memory.add': {
+          const citations: Row[] = []
+          const refs: string[] = Array.isArray(a.source) ? [...a.source] : []
+          if (a.version) {
+            const file = this.resolve(c, a.version),
+              ord = int(a.ord, 1, 50000000)
+            const p = this.get('SELECT ord,loc,start FROM parts WHERE version=? AND ord=?', a.version, ord)
+            check(p, '未找到引用的原文')
+            refs.push('part:' + a.version + ':' + ord)
+            citations.push({
+              cite: '原文',
+              name: file.name,
+              version: a.version,
+              ord,
+              loc: p.loc,
+              start: p.start,
+            })
+          }
           const m = this.remember(c, {
             task: a.task,
             text: a.text,
             layer: a.layer,
-            source: a.source,
+            source: refs,
             confirmed: true,
             supersedes: a.supersedes,
           })
+          if (citations.length) this.set('citations:' + m.id, citations)
+          else if (m.source.length) {
+            const inherited = m.source.flatMap((ref) =>
+              c.entries.includes(ref) ? this.kv<Row[]>('citations:' + ref, []) : [],
+            )
+            if (inherited.length) this.set('citations:' + m.id, inherited)
+          }
+          const pins = c.pinned || []
+          if (a.supersedes && pins.includes(a.supersedes))
+            c.pinned = pins.map((p) => (p === a.supersedes ? m.id : p))
+          if (a.pin === true && !c.pinned?.includes(m.id)) {
+            check((c.pinned?.length || 0) < 8, '一条学习路线最多置顶 8 条记忆')
+            c.pinned = [...(c.pinned || []), m.id]
+          }
           id = m.id
           label = (m.supersedes ? '纠正' : '记录') + m.layer + '记忆'
+          break
+        }
+        case 'memory.pin': {
+          check(c.entries.includes(a.id), '该记忆不在当前路线')
+          const pins = (c.pinned || []).filter((p) => p !== a.id)
+          if (a.pin === true) {
+            check(!this.memories(c).some((m) => m.supersedes === a.id), '请置顶已纠正的新记录')
+            check(pins.length < 8, '一条学习路线最多置顶 8 条记忆')
+            pins.push(a.id)
+          }
+          c.pinned = pins
+          label = a.pin ? '置顶学习记忆' : '取消记忆置顶'
+          break
+        }
+        case 'bookmark.add': {
+          const version = txt(a.version, 64, true),
+            p = this.recordPosition(c, version, a)
+          const marker = {
+            ...p,
+            id: uid(),
+            version,
+            label: txt(a.label, 180, true),
+            task: p.task || '',
+            at: now(),
+          }
+          c.bookmarks = [...(c.bookmarks || []), marker]
+          id = marker.id
+          label = '阅读书签 · ' + marker.label
+          break
+        }
+        case 'bookmark.remove': {
+          check(a.confirm === true && c.bookmarks?.some((m) => m.id === a.id), '未确认或找不到书签')
+          c.bookmarks = (c.bookmarks || []).filter((m) => m.id !== a.id)
+          label = '移除书签'
           break
         }
         case 'material.update': {
@@ -513,7 +758,9 @@ export class Lab {
             c.materials.some((x) => x.id === a.id),
             '资料不存在',
           )
+          const removed = c.materials.find((x) => x.id === a.id)!
           c.materials = c.materials.filter((x) => x.id !== a.id)
+          c.bookmarks = (c.bookmarks || []).filter((x) => !removed.versions.includes(x.version))
           label = '从当前路线移除资料'
           break
         }
@@ -563,9 +810,12 @@ export class Lab {
   }
   snapshot() {
     const courses = this.courses()
+    for (const c of courses) c.positions = this.positions(c)
     const free = fs.statfsSync(this.cfg.home)
     return {
       today: dayKey(),
+      timer: this.timer(),
+      serverTime: Date.now(),
       courses,
       versions: this.versions(courses),
       revision: this.rev(),
@@ -577,7 +827,7 @@ export class Lab {
       })),
       proposals: this.all('SELECT id,course,branch,kind,at,body,head FROM changesets ORDER BY rowid DESC')
         .filter((p) => courses.some((c) => c.id === p.course && c.branch === p.branch))
-        .map((p) => ({ ...p, body: JSON.parse(p.body) })),
+        .map((p): Row => ({ ...p, body: JSON.parse(p.body) })),
       jobs: this.all(
         'SELECT id,course,branch,task,agent,status,started,detail FROM jobs ORDER BY rowid DESC LIMIT 120',
       ).filter((j) => courses.some((c) => c.id === j.course && c.branch === j.branch)),

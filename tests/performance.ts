@@ -22,6 +22,7 @@ const { app, d } = await createApp({
   test: true,
   tailURL: examplePrivateURL,
   workers: false,
+  noEvents: true, // The bounded request simulator is not a streaming HTTP proxy.
 })
 d.edit({
   op: 'course.create',

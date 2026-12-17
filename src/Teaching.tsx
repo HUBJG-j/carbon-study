@@ -12,6 +12,8 @@ import {
   CornerDownRight,
   FileText,
   RotateCw,
+  NotebookPen,
+  ClipboardList,
 } from 'lucide-react'
 import {
   useLab,
@@ -34,14 +36,16 @@ const tools = [
   { id: 'dsh', label: 'DSH' },
 ]
 export function Teaching({ close }: { close: () => void }) {
-  const { data, course, route, go, open, refresh, notice } = useLab()
+  const { data, course, route, go, open, reading, refresh, notice } = useLab()
   const [cid, select] = useState(course?.id || '')
   const c = data.courses.find((c) => c.id === cid) || data.courses[0]
   const [task, setTask] = useState(
     route[0] === 'task'
       ? route[2]
       : route[0] === 'reader'
-        ? route[4] || c?.materials.find((m) => m.versions.includes(route[2]))?.task || ''
+        ? (route[4] && route[4] !== 'course'
+            ? route[4]
+            : c?.materials.find((m) => m.versions.includes(route[2]))?.task) || ''
         : '',
   )
   const [agent, choose] = useState(''),
@@ -63,6 +67,15 @@ export function Teaching({ close }: { close: () => void }) {
   const isWorking = ['running', 'submitting'].includes(recent?.status)
   const missing = !!task && !c?.tasks.some((t) => t.id === task)
   const drafts = data.proposals.filter((p) => p.branch === c?.branch)
+  function toSource(message: string, marker: string) {
+    const source = h.citations[message]?.find((r) => r.cite === marker)
+    if (!c || !source || !data.versions[source.version]) {
+      notice('本路线找不到该版资料，请从历史存档查看')
+      return
+    }
+    go('reader', c.id, source.version, String(source.ord), task)
+    if (innerWidth <= 900) close()
+  }
   useEffect(() => {
     let valid = true
     void api('teach/health')
@@ -80,7 +93,7 @@ export function Teaching({ close }: { close: () => void }) {
   }, [chats.length, task, details, isWorking, cid])
   useEffect(() => {
     function onEsc(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !check && !manual) close()
+      if (e.key === 'Escape' && !check && !manual && !document.querySelector('.dialog')) close()
     }
     window.addEventListener('keydown', onEsc)
     return () => window.removeEventListener('keydown', onEsc)
@@ -92,7 +105,13 @@ export function Teaching({ close }: { close: () => void }) {
   async function prepare(copy = false) {
     if (!c) return
     const question = input.trim() || '请从上次学习结束的地方继续。'
-    const ctx = await api('teach/preview', { course: c.id, task, question, materials: picked })
+    const anchor =
+      reading.current?.course === c.id &&
+      reading.current?.branch === c.branch &&
+      picked.includes(reading.current.id)
+        ? { ...reading.current }
+        : undefined
+    const ctx = await api('teach/preview', { course: c.id, task, question, materials: picked, anchor })
     if (copy) {
       await navigator.clipboard.writeText(
         '请根据以下档案继续教学：\n' + JSON.stringify(ctx, null, 2) + '\n学生问题：' + question,
@@ -109,6 +128,7 @@ export function Teaching({ close }: { close: () => void }) {
       materials: [...picked],
       task,
       agent,
+      anchor,
       newThread: fresh,
     })
   }
@@ -194,12 +214,25 @@ export function Teaching({ close }: { close: () => void }) {
                 title="想从哪里开始？"
                 detail="选择一位助手，接着这门课的进度学习。只有确认发送时才会调用。"
                 action={
-                  <button
-                    className="secondary"
-                    onClick={() => set('请根据我最近的记录，从上次没弄懂的地方接着讲。')}
-                  >
-                    从上次继续
-                  </button>
+                  <div className="stack">
+                    <button
+                      className="secondary"
+                      onClick={() => set('请根据我最近的记录，从上次没弄懂的地方接着讲。')}
+                    >
+                      从上次继续
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() =>
+                        set(
+                          '根据我的学习进度，给我整理 3 项适合下一步的训练任务，包含章节和预计分钟，作为待确认的练习清单。',
+                        )
+                      }
+                    >
+                      <ClipboardList />
+                      安排下一轮练习
+                    </button>
+                  </div>
                 }
               />
             )}
@@ -213,8 +246,48 @@ export function Teaching({ close }: { close: () => void }) {
                   <div className="pre">{m.text}</div>
                 ) : (
                   <Suspense fallback={<div className="pre">{m.text}</div>}>
-                    <Rich text={m.text} />
+                    <Rich
+                      text={m.text}
+                      sources={Object.fromEntries(
+                        (h.citations[m.id] || []).map((r) => [r.cite, r.name + ' · ' + r.loc]),
+                      )}
+                      jump={(id) => toSource(m.id, id)}
+                    />
                   </Suspense>
+                )}
+                {m.role === 'assistant' && (
+                  <div className="inline wrap mt8">
+                    <button
+                      className="quiet"
+                      onClick={() =>
+                        open('upload', {
+                          course: c.id,
+                          task: m.task,
+                          mode: '笔记',
+                          title: (c.tasks.find((t) => t.id === m.task)?.title || c.title) + ' · 教学笔记',
+                          content: m.text,
+                          readAfter: false,
+                        })
+                      }
+                    >
+                      <NotebookPen />
+                      存为笔记
+                    </button>
+                    <button
+                      className="quiet"
+                      onClick={() =>
+                        open('memory', {
+                          course: c.id,
+                          task: m.task,
+                          layer: '知识',
+                          content: m.text,
+                          fromAnswer: m.id,
+                        })
+                      }
+                    >
+                      摘到记忆
+                    </button>
+                  </div>
                 )}
                 {h.citations[m.id]?.length > 0 && (
                   <div className="citations">
@@ -224,10 +297,7 @@ export function Teaching({ close }: { close: () => void }) {
                         className="textbtn"
                         key={r.cite}
                         disabled={!data.versions[r.version]}
-                        onClick={() => {
-                          go('reader', c.id, r.version, String(r.ord), task)
-                          if (innerWidth < 900) close()
-                        }}
+                        onClick={() => toSource(m.id, r.cite)}
                       >
                         <FileText />
                         {r.cite} · {r.name} · {r.loc}
@@ -263,7 +333,8 @@ export function Teaching({ close }: { close: () => void }) {
             )}
             {drafts.map((p) => (
               <div className="note" key={p.id}>
-                一份待确认的{p.kind === 'update_plan' ? '排程' : '进度'}建议
+                一份待确认的{p.kind === 'update_plan' ? '排程' : p.kind === 'add_tasks' ? '练习清单' : '进度'}
+                建议
                 <button
                   className="quiet"
                   onClick={() => {
@@ -289,7 +360,7 @@ export function Teaching({ close }: { close: () => void }) {
                 </div>
                 {!c.materials.length && <p>课程还没有资料。</p>}
                 {c.materials.map((m) => {
-                  const v = m.versions.at(-1)!
+                  const v = picked.find((id) => m.versions.includes(id)) || m.versions.at(-1)!
                   return (
                     <label className="checkbox" key={m.id}>
                       <input
@@ -300,7 +371,7 @@ export function Teaching({ close }: { close: () => void }) {
                           pick(e.target.checked ? [...picked, v] : picked.filter((id) => id !== v))
                         }
                       />
-                      {m.name}
+                      {m.name} · V{m.versions.indexOf(v) + 1}
                     </label>
                   )
                 })}
@@ -396,9 +467,32 @@ export function Teaching({ close }: { close: () => void }) {
                 <div className="note">{check.question}</div>
                 <div className="inline wrap">
                   <span className="tag">{check.info.shown} 条记忆</span>
+                  {check.info.priorityMemory?.length > 0 && (
+                    <span className="tag">含 {check.info.priorityMemory.length} 条置顶</span>
+                  )}
+                  {check.info.recalledMemory?.length > 0 && (
+                    <span className="tag">关联 {check.info.recalledMemory.length} 条旧记录</span>
+                  )}
                   <span className="tag">{check.refs.length} 个原文片段</span>
                   <span className="tag">{check.newThread ? '新会话' : '优先接续'}</span>
                 </div>
+                {check.refs.length > 0 && (
+                  <div className="boxlist">
+                    {check.refs.map((r: Item, i: number) => (
+                      <div key={i} className="lineblock">
+                        <b>
+                          M{i + 1} · {r.name} · {r.loc}
+                        </b>
+                        <p>{r.body.slice(0, 160)}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {check.materials?.some((id: string) => !check.refs.some((r: Item) => r.version === id)) && (
+                  <div className="warning">
+                    部分资料还没有可用正文，只会带入文件名称和备注，不会发送原件。可等解析完成再试。
+                  </div>
+                )}
                 <details>
                   <summary>查看即将分享的课程数据</summary>
                   <pre className="payload">

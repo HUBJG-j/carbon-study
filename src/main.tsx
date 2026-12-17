@@ -33,12 +33,15 @@ import {
 } from './ui.tsx'
 import { Dashboard, BudgetForm, DraftForm, Planner, Stats } from './Dashboard.tsx'
 import { Courses, CourseForm, TaskForm, Lesson, LogForm } from './Courses.tsx'
-import { LibraryPage, MaterialForm, UploadForm, CorrectForm, Reader } from './Materials.tsx'
+import { LibraryPage, MaterialForm, UploadForm, CorrectForm, Reader, BookmarkForm } from './Materials.tsx'
 import { ArchivePage, ArchiveForm } from './Archive.tsx'
 import { Settings, SetupForm } from './Settings.tsx'
+import { Versions } from './Versions.tsx'
 import { Teaching } from './Teaching.tsx'
+import { TimerBar } from './Study.tsx'
 import './style.css'
 import './components.css'
+import './study.css'
 
 function locationParts() {
   const sections = location.hash.slice(1).split('/').map(decodeURIComponent)
@@ -228,6 +231,22 @@ function Proposal({ p }: { p: Item }) {
             分钟 {pro.mastery != null ? '，掌握 ' + pro.mastery + '%' : ''}
             <p>{pro.detail}</p>
           </div>
+        ) : p.kind === 'add_tasks' ? (
+          <>
+            <p>以下练习只会追加到当前课程。确认后可在「训练计划」中重新倒排，不改动已有安排。</p>
+            <div className="boxlist">
+              {pro.tasks.map((t: Item, i: number) => (
+                <div className="lineblock" key={i}>
+                  <div className="row">
+                    <b>{t.title}</b>
+                    <small>{t.minutes} 分钟</small>
+                  </div>
+                  <small>{t.chapter}</small>
+                  {t.note && <p>{t.note}</p>}
+                </div>
+              ))}
+            </div>
+          </>
         ) : (
           <>
             <p>以下安排将替换该课程现有计划，包含锁定安排。其他课程不变。</p>
@@ -267,6 +286,10 @@ function Dialogs({ x }: { x: DialogState }) {
       return <MaterialForm x={x} />
     case 'correct':
       return <CorrectForm x={x} />
+    case 'bookmark':
+      return <BookmarkForm x={x} />
+    case 'versions':
+      return <Versions x={x} />
     case 'budget':
       return <BudgetForm />
     case 'draft':
@@ -298,6 +321,7 @@ function App() {
     [offline, setOffline] = useState(''),
     [pair, setPair] = useState(false),
     [tutor, teach] = useState(false)
+  const [newVersion, showUpdate] = useState(false)
   const [mobile, menu] = useState(false),
     [collapse, hide] = useState(localStorage.getItem('cml-collapsed') === '1')
   const timer = useRef<number>(0),
@@ -305,6 +329,7 @@ function App() {
     ready = useRef(false)
   const baseRevision = useRef<number | undefined>(undefined)
   const latest = useRef<Data | undefined>(undefined)
+  const reading = useRef<Item | null>(null)
   useEffect(() => {
     if ((pair || data) && !performance.getEntriesByName('cml-home-ready').length)
       performance.mark('cml-home-ready')
@@ -384,6 +409,12 @@ function App() {
   const close = useCallback(() => setModal(null), [])
   useEffect(() => {
     void boot()
+    const sw = navigator.serviceWorker
+    const controlled = !!sw?.controller
+    const update = () => {
+      if (controlled) showUpdate(true)
+    }
+    sw?.addEventListener('controllerchange', update)
     const to = () => {
       setRoute(locationParts())
       setModal(null)
@@ -410,6 +441,7 @@ function App() {
     document.addEventListener('visibilitychange', focus)
     window.addEventListener('online', focus)
     return () => {
+      sw?.removeEventListener('controllerchange', update)
       window.removeEventListener('keydown', key)
       window.removeEventListener('hashchange', to)
       window.removeEventListener('unhandledrejection', error)
@@ -422,6 +454,45 @@ function App() {
     (Object.values(data.versions).some((v) => ['processing', 'queued'].includes(v.status)) ||
       data.jobs.some((j) => ['running', 'submitting'].includes(j.status)) ||
       data.backup.busy)
+  useEffect(() => {
+    if (!data?.events || !('EventSource' in window)) return
+    let stream: EventSource | undefined,
+      debounce = 0
+    const listen = () => {
+      if (document.hidden) {
+        stream?.close()
+        stream = undefined
+        return
+      }
+      if (stream) return
+      stream = new EventSource('/api/changes')
+      stream.onmessage = (e) => {
+        const revision = Number(e.data)
+        if (!Number.isSafeInteger(revision) || revision === latest.current?.revision) return
+        clearTimeout(debounce)
+        debounce = window.setTimeout(() => {
+          if (revision !== latest.current?.revision) void refresh()
+        }, 280)
+      }
+      stream.addEventListener('revoke', () => {
+        stream?.close()
+        serial.current++
+        latest.current = undefined
+        ready.current = false
+        setData(undefined)
+        setModal(null)
+        teach(false)
+        setPair(true)
+      })
+    }
+    listen()
+    document.addEventListener('visibilitychange', listen)
+    return () => {
+      clearTimeout(debounce)
+      stream?.close()
+      document.removeEventListener('visibilitychange', listen)
+    }
+  }, [data?.events, refresh])
   useEffect(() => {
     if (!data) return
     const t = window.setInterval(
@@ -472,14 +543,26 @@ function App() {
       throw e
     }
   }
-  const ctx: UI = { route, course, data, notice, open, close, refresh, act, go, ask: () => teach(!tutor) }
+  const ctx: UI = {
+    route,
+    course,
+    reading,
+    data,
+    notice,
+    open,
+    close,
+    refresh,
+    act,
+    go,
+    ask: () => teach(!tutor),
+  }
   const view: Item = {
     today: <Dashboard />,
     courses: <Courses />,
     task: <Lesson />,
     plan: <Planner />,
     library: <LibraryPage />,
-    reader: <Reader key={route.join('.')} />,
+    reader: <Reader key={route.join('.') + course?.branch} />,
     archive: <ArchivePage />,
     stats: <Stats />,
     settings: <Settings />,
@@ -592,6 +675,20 @@ function App() {
             </div>
           </header>
           <main className={'surface page-' + route[0]}>
+            {newVersion && (
+              <div className="row info wrap">
+                <span>有新版可用。保存当前输入后刷新，不会重新配对。</span>
+                <div className="inline">
+                  <button className="quiet" onClick={() => showUpdate(false)}>
+                    稍后
+                  </button>
+                  <button className="secondary" onClick={() => location.reload()}>
+                    刷新版本
+                  </button>
+                </div>
+              </div>
+            )}
+            {data.timer && <TimerBar value={data.timer} />}
             {offline && (
               <button className="warning inline full" onClick={() => void boot()}>
                 <WifiOff />

@@ -11,6 +11,9 @@ import {
   ArrowRight,
   Save,
   FileText,
+  Pin,
+  PinOff,
+  Bookmark,
 } from 'lucide-react'
 import { type State, type Memory, layers, progress, total } from '../shared.ts'
 import {
@@ -32,7 +35,7 @@ export const teacherName = (id?: string) =>
   (({ codex: 'Codex', dsh: 'DSH', antigravity: 'Antigravity', manual: '手动导入' }) as Item)[id || ''] ||
   '自定义助手'
 export function ArchivePage() {
-  const { data, course: c, open, go, notice } = useLab()
+  const { data, course: c, open, go, notice, act, route } = useLab()
   const [view, setView] = useState('学习记忆'),
     [filter, filterBy] = useState('全部'),
     [q, setQ] = useState(''),
@@ -42,8 +45,8 @@ export function ArchivePage() {
   useEffect(() => {
     setQ('')
     filterBy('全部')
-    selectTask('')
-  }, [c?.id, c?.branch])
+    selectTask(c?.tasks.some((t) => t.id === route[2]) ? route[2] : '')
+  }, [c?.id, c?.branch, route[2]])
   if (!c)
     return (
       <>
@@ -62,6 +65,7 @@ export function ArchivePage() {
         m.text.toLowerCase().includes(q.toLowerCase()),
     )
     .reverse()
+    .sort((a, b) => Number(c.pinned?.includes(b.id) ?? false) - Number(c.pinned?.includes(a.id) ?? false))
   const index = new Map(h.checkpoints.map((cp) => [cp.id, cp]))
   const visible = new Set<string>()
   for (let id: string | null = c.head; id; id = index.get(id)?.parent || null) {
@@ -193,11 +197,12 @@ export function ArchivePage() {
                 const refs = m.source
                   .map((ref) => h.memories.find((item) => item.id === ref))
                   .filter(Boolean) as Memory[]
-                const cites = h.citations[m.id] || []
+                const cites = h.citations[m.id] || refs.flatMap((ref) => h.citations[ref.id] || [])
+                const pinned = c.pinned?.includes(m.id)
                 const log = c.logs.find((l) => m.source.includes('log:' + l.id))
                 const src = c.materials.filter((x) => x.versions.some((v) => m.source.includes('file:' + v)))
                 return (
-                  <article className="record" key={m.id}>
+                  <article className={'record ' + (pinned ? 'pinned' : '')} key={m.id}>
                     <div className="row wrap">
                       <div className="inline wrap">
                         <span className="tag">{m.layer}</span>
@@ -211,13 +216,28 @@ export function ArchivePage() {
                         </small>
                       </div>
                       {!replaced.has(m.id) && (
-                        <button
-                          className="quiet"
-                          onClick={() => open('memory', { course: c.id, task: m.task, m })}
-                        >
-                          {m.confirmed ? <Pencil /> : <CheckCircle2 />}
-                          {m.confirmed ? '纠正' : '核对'}
-                        </button>
+                        <div className="actions">
+                          <button
+                            className="quiet"
+                            aria-pressed={!!pinned}
+                            onClick={() =>
+                              act(
+                                { op: 'memory.pin', id: m.id, course: c.id, pin: !pinned },
+                                pinned ? '已取消置顶' : '已加入每次教学的重点记忆',
+                              )
+                            }
+                          >
+                            {pinned ? <PinOff /> : <Pin />}
+                            {pinned ? '取消置顶' : '置顶'}
+                          </button>
+                          <button
+                            className="quiet"
+                            onClick={() => open('memory', { course: c.id, task: m.task, m })}
+                          >
+                            {m.confirmed ? <Pencil /> : <CheckCircle2 />}
+                            {m.confirmed ? '纠正' : '核对'}
+                          </button>
+                        </div>
                       )}
                     </div>
                     <div className="pre mt12">{m.text}</div>
@@ -390,6 +410,26 @@ export function ArchiveForm({ x }: { x: DialogState }) {
                 </div>
               )
             })}
+            <h3 className="mt">资料版本变化</h3>
+            {[...new Set([...snapshot.state.materials, ...c.materials].map((m) => m.id))].map((id) => {
+              const a = snapshot.state.materials.find((m) => m.id === id),
+                b = c.materials.find((m) => m.id === id)
+              return (
+                <div className="line row" key={id}>
+                  <span>{b?.name || a?.name}</span>
+                  <small>
+                    {a ? 'V' + a.versions.length : '未添加'} → {b ? 'V' + b.versions.length : '已移除'}
+                    {a && b && a.versions.at(-1) !== b.versions.at(-1) ? ' · 内容有更新' : ''}
+                  </small>
+                </div>
+              )
+            })}
+            {!c.materials.length && !snapshot.state.materials.length && <small>这两个节点都没有资料。</small>}
+            <h3 className="mt">记忆与书签</h3>
+            <p>
+              置顶 {snapshot.state.pinned?.length || 0} → {c.pinned?.length || 0} 条 · 书签{' '}
+              {snapshot.state.bookmarks?.length || 0} → {c.bookmarks?.length || 0} 个
+            </p>
             <div className="note">
               存档时的最近记忆：{snapshot.memories.at(-1)?.text.slice(0, 500) || '暂无'}
             </div>
@@ -420,7 +460,10 @@ export function ArchiveForm({ x }: { x: DialogState }) {
                 layer: fd.get('layer'),
                 text: fd.get('text'),
                 supersedes: x.m?.id,
-                source: x.m ? [x.m.id] : [],
+                source: x.m ? [x.m.id] : x.fromAnswer ? [x.fromAnswer] : [],
+                version: x.version,
+                ord: x.ord,
+                pin: fd.get('pin') === 'on',
               },
               '记忆已保存',
             )
@@ -430,7 +473,7 @@ export function ArchiveForm({ x }: { x: DialogState }) {
           <div className="two">
             <label>
               记忆层
-              <select name="layer" defaultValue={x.m?.layer || '知识'}>
+              <select name="layer" defaultValue={x.m?.layer || x.layer || '知识'}>
                 {layers.map((v) => (
                   <option key={v}>{v}</option>
                 ))}
@@ -441,16 +484,28 @@ export function ArchiveForm({ x }: { x: DialogState }) {
               <SelectTask course={c} id={task} onChange={setTask} />
             </label>
           </div>
+          {x.version && (
+            <div className="note">
+              <Bookmark /> 来自 {x.file} · {x.loc}
+              <p>{String(x.excerpt || '').slice(0, 300)}</p>
+            </div>
+          )}
           <label>
             内容
             <textarea
               required
               name="text"
               rows={7}
-              defaultValue={x.m?.text}
+              defaultValue={x.m?.text || x.content}
               placeholder="例如：喜欢先看一个具体例子，再从例子归纳定义。"
             />
           </label>
+          {!x.m && (
+            <label className="checkbox">
+              <input type="checkbox" name="pin" />
+              置顶，下一次跨助手接力也会带上这条记录
+            </label>
+          )}
           {x.m && <small>将以本人确认的记录为准。旧值保留在历史中，不再作为当前记忆。</small>}
         </Submit>
       </Modal>

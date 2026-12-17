@@ -36,6 +36,7 @@ export function Settings() {
   const { run, busy } = useBusy()
   const [canEnable, allowSetup] = useState(false)
   const [diagnosis, setDiagnosis] = useState<Item>({})
+  const [health, healthSet] = useState<Item>({})
   async function networkAction(enable?: boolean) {
     const result = await api('settings/network', enable === undefined ? {} : { enable, confirm: true })
     setNetwork(result.status)
@@ -92,7 +93,7 @@ export function Settings() {
   const bk = data.backup
   return (
     <>
-      <Heading title="设置" subtitle="Carbon Model Lab · 本机数据与连接" />
+      <Heading title="设置" subtitle="Carbon Model Lab 1.1.0 · 本机数据与连接" />
       <div className="settingsgrid">
         <section className="panel">
           <h2 className="sectionheading">
@@ -147,7 +148,9 @@ export function Settings() {
               <ShieldCheck />
               加密备份
             </h2>
-            <span className="tag">{bk.busy || bk.phase}</span>
+            <span className={'tag ' + (bk.lastError ? 'red' : '')}>
+              {bk.busy || (bk.lastError ? '上次操作未完成' : bk.phase)}
+            </span>
           </div>
           <div className="pathbox">{bk.folder || '未设置目标'}</div>
           <p>独立备份盘，勿直接修改。初次全量，之后每日有变化或重要存档后增量写入。只恢复到隔离目录。</p>
@@ -160,6 +163,16 @@ export function Settings() {
             <small>
               最近写入 {when(bk.written)}　恢复核验 {when(bk.verified)}
             </small>
+          )}
+          {bk.counts && (
+            <details className="restore-summary">
+              <summary>上次验证的快照 · {bk.snapshot?.slice(0, 8)}</summary>
+              <p>
+                共 {bk.counts.courses} 门课程，{bk.counts.branches} 条路线，{bk.counts.checkpoints} 个节点，
+                {bk.counts.memory} 条记忆。原件 {bk.files} 份，历史资料版本 {bk.counts.versions} 个。
+              </p>
+              <p>写入、校验和恢复验证分别记录，未完成的操作不会覆盖已验证的快照。</p>
+            </details>
           )}
           <div className="actions mt12">
             {!bk.configured ? (
@@ -226,6 +239,13 @@ export function Settings() {
             </div>
           )}
           {settings.lastRecovery && <div className="pathbox">上次独立还原：{settings.lastRecovery}</div>}
+          {settings.recoveryReport && (
+            <p>
+              独立副本 {settings.recoveryReport.snapshot} · 已核对 {settings.recoveryReport.files} 份原件、
+              {settings.recoveryReport.counts?.branches} 条路线、{settings.recoveryReport.counts?.memory}{' '}
+              条记忆，正式数据未覆盖。
+            </p>
+          )}
         </section>
         <section className="panel">
           <h2 className="sectionheading">
@@ -326,6 +346,22 @@ export function Settings() {
           <p className="mt12">
             Codex、Antigravity、DSH 通过现有桌面桥接调用。只有在教学入口确认后才会发送；不自动改派。
           </p>
+          {Object.entries<string>({ codex: 'Codex', dsh: 'DSH', antigravity: 'Antigravity' }).map(
+            ([id, name]) => (
+              <div className="line row" key={id}>
+                <b>{name}</b>
+                <small className={health[id]?.disabled ? 'red' : ''}>{health[id]?.label || '尚未检查'}</small>
+              </div>
+            ),
+          )}
+          <button
+            className="textbtn mt12"
+            disabled={busy}
+            onClick={() => run(async () => healthSet(await api('teach/health')))}
+          >
+            <RotateCw />
+            只检查连接，不调用模型
+          </button>
           {settings.providers.map((p: Item) => (
             <div className="line row" key={p.id}>
               <div>

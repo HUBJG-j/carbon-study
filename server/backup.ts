@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { inflateRawSync } from 'node:zlib'
 import { backup as sqlBackup, DatabaseSync } from 'node:sqlite'
 import { Lab, check, dbName, now, runtime, uid, Problem, type Row } from './core.ts'
 import { Vault } from './vault.ts'
@@ -16,6 +17,9 @@ type BackupState = {
   checked?: string
   verified?: string
   revision?: number
+  contents?: number
+  counts?: Record<string, number>
+  lastError?: string
   files?: number
   lastAttempt?: number
 }
@@ -55,6 +59,7 @@ export async function verifyRestore(folder: string) {
   try {
     check(db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok', '还原数据库完整性检查失败')
     check(JSON.stringify(counts(db)) === JSON.stringify(m.counts), '记忆或分支记录数量不一致')
+    check(!db.prepare('SELECT 1 FROM grants LIMIT 1').get(), '恢复副本含有未清理的设备授权')
     check(
       db
         .prepare(
@@ -63,6 +68,50 @@ export async function verifyRestore(folder: string) {
         .get()?.n === 0,
       '还原的分支指针不完整',
     )
+    check(
+      db
+        .prepare(
+          'SELECT count(*) n FROM courses c LEFT JOIN branches b ON b.id=c.branch AND b.course=c.id WHERE b.id IS NULL',
+        )
+        .get()?.n === 0,
+      '活动路线不存在',
+    )
+    check(
+      db
+        .prepare(
+          'SELECT count(*) n FROM checkpoints c LEFT JOIN checkpoints p ON p.id=c.parent AND p.course=c.course WHERE c.parent IS NOT NULL AND p.id IS NULL',
+        )
+        .get()?.n === 0,
+      '还原的历史节点关系不完整',
+    )
+    const memories = new Map(
+      db
+        .prepare('SELECT id,course FROM memory')
+        .all()
+        .map((e) => [e.id, e.course]),
+    )
+    const versions = new Map(
+      db
+        .prepare('SELECT id,course FROM versions')
+        .all()
+        .map((e) => [e.id, e.course]),
+    )
+    for (const cp of db.prepare('SELECT course,body FROM checkpoints').iterate()) {
+      const body = JSON.parse(inflateRawSync(cp.body as Uint8Array).toString('utf8'))
+      check(
+        Array.isArray(body.entries) && body.entries.every((id: string) => memories.get(id) === cp.course),
+        '存档指向缺失的学习记忆',
+      )
+      check(
+        Array.isArray(body.materials) &&
+          body.materials.every((f: Row) => f.versions.every((v: string) => versions.get(v) === cp.course)),
+        '存档引用的资料版本缺失',
+      )
+      check(
+        (body.pinned || []).every((id: string) => body.entries.includes(id)),
+        '置顶记忆与存档不一致',
+      )
+    }
     const hashes = db
       .prepare('SELECT DISTINCT hash FROM versions ORDER BY hash')
       .all()
@@ -75,7 +124,7 @@ export async function verifyRestore(folder: string) {
         '还原原件的哈希校验失败',
       )
     }
-    return { files: hashes.length, counts: m.counts, revision: m.revision }
+    return { files: hashes.length, counts: m.counts as Record<string, number>, revision: m.revision }
   } finally {
     db.close()
   }
@@ -86,19 +135,30 @@ export async function makeStage(d: Lab, stage: string) {
   const target = where('database', dbName)
   await sqlBackup(d.db, target)
   const snapshot = new DatabaseSync(target)
-  let files: string[] = [],
+  let contents = 0,
+    files: string[] = [],
     tables: Record<string, number>,
     revision = 0
   try {
     snapshot.exec(
-      "PRAGMA journal_mode=DELETE; DELETE FROM grants; DELETE FROM invocations; DELETE FROM kv WHERE k IN ('providers','pair','backupState','backupEnabled','lastRecovery','lastDevicePair'); VACUUM;",
+      "PRAGMA journal_mode=DELETE; DELETE FROM grants; DELETE FROM invocations; DELETE FROM kv WHERE k IN ('providers','pair','backupState','backupEnabled','lastRecovery','recoveryReport','lastDevicePair','accessVersion'); UPDATE jobs SET status='review',detail='备份时尚未完成，请核对原端；不会重派' WHERE status IN ('running','submitting'); VACUUM;",
     )
+    const timerRow = snapshot.prepare("SELECT v FROM kv WHERE k='studyTimer'").get()
+    if (timerRow) {
+      const timer = JSON.parse(String(timerRow.v))
+      if (timer?.since) {
+        timer.elapsed = Math.min(86400000, timer.elapsed + Math.max(0, Date.now() - timer.since))
+        timer.since = null
+        snapshot.prepare("UPDATE kv SET v=? WHERE k='studyTimer'").run(JSON.stringify(timer))
+      }
+    }
     tables = counts(snapshot)
     files = snapshot
       .prepare('SELECT DISTINCT hash FROM versions ORDER BY hash')
       .all()
       .map((r) => String(r.hash))
     revision = Number(snapshot.prepare("SELECT v FROM kv WHERE k='revision'").get()?.v || 0)
+    contents = Number(snapshot.prepare("SELECT v FROM kv WHERE k='contentRevision'").get()?.v || 0)
     for (const v of snapshot.prepare('SELECT id FROM versions').all()) {
       check(/^[a-f0-9-]{36}$/.test(String(v.id)), '资料版本标识异常')
       for (const [folder, extension] of [
@@ -129,7 +189,7 @@ export async function makeStage(d: Lab, stage: string) {
       fs.copyFileSync(src, where(rel), fs.constants.COPYFILE_EXCL)
     }
   }
-  const manifest = { version: 1, database: await fileHash(target), files, counts: tables, revision }
+  const manifest = { version: 1, database: await fileHash(target), files, counts: tables, revision, contents }
   fs.writeFileSync(where('cml-manifest.json'), JSON.stringify(manifest))
   return manifest
 }
@@ -167,7 +227,10 @@ export class Backups {
   }
   info() {
     const state = this.state()
-    const pending = state.revision !== this.d.rev() || this.d.kv('urgent', false)
+    const pending =
+      state.revision !== this.d.rev() ||
+      (state.contents ?? 0) !== this.d.kv('contentRevision', 0) ||
+      this.d.kv('urgent', false)
     return {
       ...state,
       busy: this.busy,
@@ -279,7 +342,7 @@ export class Backups {
       scratch = path.join(root, 'cml-verify-' + uid())
     this.busy = '检查备份目标'
     try {
-      await this.mark({ lastAttempt: Date.now() })
+      await this.mark({ lastAttempt: Date.now(), lastError: undefined })
       check(
         this.available() && fs.existsSync(path.join(this.folder, 'repository', 'config')),
         '备份目标不可用，任务已保留，未切换位置',
@@ -306,7 +369,7 @@ export class Backups {
           })
           .find((x) => x.message_type === 'summary')
         check(/^[0-9a-f]{8,64}$/.test(String(row?.snapshot_id)), '未取得快照编号，等待重新核查')
-        if (d.rev() === m.revision) d.set('urgent', false)
+        if (d.rev() === m.revision && d.kv('contentRevision', 0) === m.contents) d.set('urgent', false)
         d.set('backupDay', dayKey())
         await this.mark(
           {
@@ -315,6 +378,8 @@ export class Backups {
             snapshot: row.snapshot_id,
             written: now(),
             revision: m.revision,
+            contents: m.contents,
+            counts: undefined,
             files: m.files.length,
             checked: undefined,
             verified: undefined,
@@ -342,7 +407,13 @@ export class Backups {
       const restored = await verifyRestore(scratch)
       if (!snapshot || snapshot === this.state().snapshot) {
         await this.mark(
-          { phase: '已验证恢复', verified: now(), message: '已隔离恢复并核对原件、数据库、历史及分支' },
+          {
+            phase: '已验证恢复',
+            verified: now(),
+            counts: restored.counts,
+            files: restored.files,
+            message: '已隔离恢复并核对原件、数据库、历史及分支',
+          },
           true,
         )
         d.set('verifyDay', dayKey())
@@ -351,13 +422,18 @@ export class Backups {
         const dest = d.where('checkpoints', '独立恢复-' + dayKey() + '-' + uid().slice(0, 8))
         fs.renameSync(scratch, dest)
         d.set('lastRecovery', dest)
+        d.set('recoveryReport', { ...restored, at: now(), snapshot: id.slice(0, 8) })
         return { restored, dest }
       }
       return { restored, ...this.info() }
     } catch (e) {
       const msg = e instanceof Problem ? e.message : '备份或校验未完成，请检查磁盘与目录权限'
       if (mode === 'backup') d.set('urgent', true)
-      await this.mark({ message: msg, ...(!this.available() ? { phase: '待备份' as const } : {}) })
+      await this.mark({
+        message: msg,
+        lastError: msg,
+        ...(!this.available() ? { phase: '待备份' as const } : {}),
+      })
       throw new Problem(msg)
     } finally {
       try {
@@ -376,7 +452,7 @@ export class Backups {
   tick() {
     if (this.closed || this.busy || !this.vault.has('backup')) return
     const s = this.state(),
-      dirty = s.revision !== this.d.rev()
+      dirty = s.revision !== this.d.rev() || (s.contents ?? 0) !== this.d.kv('contentRevision', 0)
     if (s.lastAttempt && Date.now() - s.lastAttempt < 10 * 60000) return
     const urgent = this.d.kv('urgent', false),
       last = this.d.kv('backupDay', '')

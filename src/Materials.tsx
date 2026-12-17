@@ -22,6 +22,10 @@ import {
   Trash2,
   Loader2,
   ScanText,
+  BookmarkPlus,
+  NotebookPen,
+  Bookmark,
+  Save,
 } from 'lucide-react'
 import { type Version, type Course, sizeLabel } from '../shared.ts'
 import {
@@ -97,7 +101,7 @@ export function UploadForm({ x }: { x: DialogState }) {
       branch: c!.branch,
       task,
       id: existing?.id || '',
-      previous: existing?.versions.at(-1) || '',
+      previous: x.previous || existing?.versions.at(-1) || '',
       size: String(file.size),
       engine,
     })
@@ -149,7 +153,7 @@ export function UploadForm({ x }: { x: DialogState }) {
               branch: c.branch,
               task,
               id: existing?.id,
-              previous: existing?.versions.at(-1),
+              previous: x.previous || existing?.versions.at(-1),
             }
             let result: Item = {}
             if (mode === '文件') {
@@ -169,12 +173,12 @@ export function UploadForm({ x }: { x: DialogState }) {
             await refresh()
             close()
             notice(result.duplicate ? '该资料已是相同版本' : '原件已保存，解析在后台进行')
-            if (existing) go('reader', cid, result.version)
+            if (existing || x.readAfter) go('reader', cid, result.version)
             else if (x.jump) go('library', cid)
           } finally {
             busy(false)
             setMsg('')
-            await refresh()
+            if (mode === '文件' && files.length > 1) await refresh()
           }
         }}
       >
@@ -291,6 +295,7 @@ export function UploadForm({ x }: { x: DialogState }) {
                 name="title"
                 required={mode === '笔记'}
                 maxLength={180}
+                defaultValue={x.title || ''}
                 placeholder={mode === '笔记' ? '例如：本周错题整理' : '留空则尝试读取网页标题'}
               />
             </label>
@@ -299,6 +304,7 @@ export function UploadForm({ x }: { x: DialogState }) {
               <textarea
                 name="content"
                 rows={7}
+                defaultValue={x.content || ''}
                 required={mode === '笔记'}
                 placeholder={
                   mode === '网页'
@@ -441,6 +447,17 @@ export function LibraryPage() {
     [kind, setKind] = useState('全部'),
     [hits, results] = useState<Item[] | null>(null),
     [busy, setBusy] = useState(false)
+  const [task, selectTask] = useState(''),
+    [semantic, semantics] = useState(true)
+  const searchVersion = useRef(0)
+  const active = filter ? courses[0] : undefined
+  const routeKey = courses.map((c) => c.branch).join(':')
+  const queue = courses
+    .flatMap((c) =>
+      c.materials.flatMap((m) => m.versions.map((id, i) => ({ v: data.versions[id], c, m, i }))),
+    )
+    .filter((x) => !['ready', 'stored'].includes(x.v.status))
+  const [showQueue, queueOpen] = useState(false)
   const all = courses.flatMap((c) => c.materials.map((m) => ({ c, m, v: data.versions[m.versions.at(-1)!] })))
   const files = all
     .filter(
@@ -451,30 +468,34 @@ export function LibraryPage() {
           (kind === '图片' && v.kind === 'image') ||
           (kind === '音视频' && ['audio', 'video', 'subtitle'].includes(v.kind)) ||
           (kind === '其他' && ['file', 'web'].includes(v.kind))) &&
+        (!task || m.task === task) &&
         [m.name, m.note, m.tags].join(' ').toLowerCase().includes(q.toLowerCase()),
     )
     .sort((a, b) => b.v.at.localeCompare(a.v.at))
   useEffect(() => {
     results(null)
     query('')
-  }, [filter])
+    selectTask('')
+  }, [filter, routeKey])
+  useEffect(() => {
+    searchVersion.current++
+    results(null)
+    setBusy(false)
+  }, [q, kind, task, filter, semantic, routeKey])
   async function search() {
     if (!q.trim()) {
       results(null)
       return
     }
     setBusy(true)
+    const request = ++searchVersion.current
     try {
-      const rows: Item[] = []
-      for (const c of courses) {
-        const r = await api('search', { course: c.id, q })
-        for (const h of r.hits) rows.push({ ...h, course: c.id, title: c.title })
-      }
-      results(rows.sort((a, b) => b.score - a.score).slice(0, 60))
+      const response = await api('library/search', { course: filter, kind, q, task, semantic })
+      if (request === searchVersion.current) results(response.hits)
     } catch (e) {
-      notice((e as Error).message)
+      if (request === searchVersion.current) notice((e as Error).message)
     } finally {
-      setBusy(false)
+      if (request === searchVersion.current) setBusy(false)
     }
   }
   return (
@@ -482,6 +503,9 @@ export function LibraryPage() {
       <Heading title="资料库" subtitle={'共 ' + all.length + ' 份资料 · 原件独立保存，更新保留历史版本'}>
         {!!data.courses.length && (
           <>
+            <button className="secondary" onClick={() => queueOpen(!showQueue)} aria-expanded={showQueue}>
+              解析队列 · {queue.length}
+            </button>
             <button className="secondary" onClick={() => open('upload', { course: filter, mode: '笔记' })}>
               <Pencil />
               新建笔记
@@ -493,6 +517,34 @@ export function LibraryPage() {
           </>
         )}
       </Heading>
+      {showQueue && (
+        <section className="panel queuepanel">
+          <div className="row">
+            <h3>后台解析</h3>
+            <button className="quiet" onClick={() => queueOpen(false)}>
+              收起
+            </button>
+          </div>
+          {!queue.length ? (
+            <p>当前没有待处理的资料。关闭此页不会中断解析。</p>
+          ) : (
+            queue.map(({ v, c, m, i }) => (
+              <div key={v.id} className="line row wrap">
+                <button className="grow filetext" onClick={() => go('reader', c.id, v.id)}>
+                  <b>
+                    {m.name} · V{i + 1}
+                  </b>
+                  <small>
+                    {c.title} · {v.message}
+                  </small>
+                </button>
+                {getStatus(v)}
+                <Queue c={c} v={v} />
+              </div>
+            ))
+          )}
+        </section>
+      )}
       {!data.courses.length ? (
         <NoCourse />
       ) : (
@@ -517,6 +569,13 @@ export function LibraryPage() {
               {busy ? <Loader2 className="spin" /> : <ScanText />}全文检索
             </button>
             <SelectCourse all id={filter} onChange={(s) => go('library', s)} />
+          </div>
+          <div className="row wrap mt12">
+            <label className="checkbox">
+              <input type="checkbox" checked={semantic} onChange={(e) => semantics(e.target.checked)} />
+              同时查找语义相关内容
+            </label>
+            {active && <SelectTask course={active} id={task} onChange={selectTask} />}
           </div>
           <div className="tabs">
             {['全部', '文档', '图片', '音视频', '其他'].map((s) => (
@@ -607,22 +666,69 @@ export function LibraryPage() {
     </>
   )
 }
+export function BookmarkForm({ x }: { x: DialogState }) {
+  const { data, act, close } = useLab()
+  const course = data.courses.find((c) => c.id === x.course)
+  const [task, select] = useState(x.task || '')
+  if (!course) return null
+  return (
+    <Modal title="添加阅读书签" close={close}>
+      <Submit
+        submit="保存书签"
+        onSave={async (fd) => {
+          await act(
+            {
+              op: 'bookmark.add',
+              course: course.id,
+              task,
+              branch: course.branch,
+              version: x.version,
+              ord: x.ord,
+              page: x.page,
+              second: x.second,
+              label: fd.get('label'),
+            },
+            '书签已保存到本路线',
+          )
+          close()
+        }}
+      >
+        <div className="info">
+          {x.file} · {x.loc}
+        </div>
+        <label>
+          书签名称
+          <input name="label" data-first required maxLength={180} defaultValue={x.label} />
+        </label>
+        <label>
+          关联任务
+          <SelectTask course={course} id={task} onChange={select} />
+        </label>
+      </Submit>
+    </Modal>
+  )
+}
 export function Reader() {
-  const { course: c, data, route, open, go, notice } = useLab()
+  const { course: c, data, route, reading, open, go, notice } = useLab()
   const id = route[2],
     v = data.versions[id],
     m = c?.materials.find((m) => m.versions.includes(id))
+  const selectedMark = c?.bookmarks?.find((b) => b.id === route[5] && b.version === id)
+  const start = Number.isSafeInteger(Number(route[3])) && Number(route[3]) >= 1 ? Number(route[3]) : 1
+  const taskId =
+    route[4] && route[4] !== 'course' && c?.tasks.some((t) => t.id === route[4]) ? route[4] : m?.task || ''
   const [parts, setParts] = useState<Item[]>([]),
     [page, setPage] = useState(1),
     [units, unitCount] = useState(1),
-    [ord, focus] = useState(Number(route[3] || 1)),
-    [offset, move] = useState(Number(route[3] || 1)),
+    [ord, focus] = useState(start),
+    [offset, move] = useState(start),
     [ready, setReady] = useState(false)
   const [second, seekTo] = useState(0),
     media = useRef<HTMLMediaElement | null>(null),
     [q, setQ] = useState(''),
     [hits, results] = useState<Item[] | null>(null)
   const [sourceMode, showSource] = useState(false)
+  const [sourceInfo, sourceSet] = useState<Item>({})
   const formatted = /\.(md|markdown)$/i.test(v?.name || '')
   const { run } = useBusy()
   const init = useRef(true)
@@ -633,9 +739,10 @@ export function Reader() {
       .then((resp) => {
         if (!valid) return
         unitCount(resp.units || 1)
+        sourceSet({ url: resp.originalURL, restoredFrom: resp.restoredFrom })
         if (init.current) {
           init.current = false
-          const prev = route[3] ? null : resp.position
+          const prev = selectedMark || (!route[3] || route[3] === 'resume' ? resp.position : null)
           if (prev) {
             focus(prev.ord)
             setPage(prev.page)
@@ -666,29 +773,63 @@ export function Reader() {
     )
       media.current.currentTime = second
   }, [second, ready])
+  const [positionError, markError] = useState(false)
   useEffect(() => {
     if (!c || !v || !ready) return
-    const save = () =>
-      void api('position', {
-        course: c.id,
-        branch: c.branch,
-        id,
-        ord,
-        page,
-        second: Math.floor(media.current?.currentTime || second),
-      }).catch(() => {})
-    const t = setTimeout(save, 850)
-    const h = setInterval(save, 15000)
+    reading.current = {
+      course: c.id,
+      branch: c.branch,
+      task: taskId,
+      id,
+      ord,
+      page,
+      second: Math.floor(media.current?.currentTime ?? second),
+    }
+  }, [c?.id, c?.branch, taskId, id, ord, page, second, ready])
+  useEffect(() => {
+    if (!c || !v || !ready) return
+    let last = '',
+      pending = false,
+      live = true
+    const save = (leaving = false) => {
+      const pos = reading.current
+      if (!pos || pos.id !== id || pos.branch !== c.branch || (!leaving && pending)) return
+      const body = JSON.stringify({ ...pos, second: Math.floor(media.current?.currentTime ?? pos.second) })
+      if (last === body) return
+      pending = true
+      void fetch('/api/position', {
+        method: 'POST',
+        keepalive: leaving,
+        headers: { 'x-cml': '1', 'content-type': 'application/json' },
+        body,
+      })
+        .then((r) => {
+          if (!r.ok) throw Error()
+          last = body
+          if (live) markError(false)
+        })
+        .catch(() => {
+          if (live) markError(true)
+        })
+        .finally(() => {
+          pending = false
+        })
+    }
+    const t = setTimeout(() => save(), 600)
+    const h = setInterval(() => save(), 7000)
     const flush = () => {
-      if (document.visibilityState === 'hidden') save()
+      if (document.visibilityState === 'hidden') save(true)
     }
     document.addEventListener('visibilitychange', flush)
     return () => {
+      live = false
+      save(true)
+      if (reading.current?.id === id) reading.current = null
       document.removeEventListener('visibilitychange', flush)
       clearTimeout(t)
       clearInterval(h)
     }
-  }, [id, ord, page, ready, second])
+  }, [id, ready, c?.branch])
   if (!v || !c || !m)
     return (
       <Empty
@@ -704,6 +845,9 @@ export function Reader() {
     latest = m.versions.at(-1) === v.id,
     hasMedia = ['audio', 'video'].includes(v.kind)
   const tracking = {
+    onTimeUpdate: (e: any) => {
+      if (reading.current?.id === id) reading.current!.second = Math.floor(e.currentTarget.currentTime)
+    },
     onLoadedMetadata: (e: any) => {
       if (second) e.currentTarget.currentTime = second
     },
@@ -722,12 +866,37 @@ export function Reader() {
       setQ('')
     }
   }
+  const bookmarks = (c.bookmarks || []).filter((b) => b.version === id)
+  const mark = () => {
+    const sec = Math.floor(media.current?.currentTime ?? second)
+    const row = hasMedia
+      ? parts.find((p) => p.start != null && p.start <= sec && p.end >= sec)
+      : v.kind === 'pdf'
+        ? parts.find((p) => p.loc.startsWith('第 ' + page + ' 页'))
+        : parts.find((p) => p.ord === ord)
+    const loc = hasMedia
+      ? Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0')
+      : v.kind === 'pdf'
+        ? '第 ' + page + ' 页'
+        : row?.loc || '片段 ' + ord
+    open('bookmark', {
+      course: c.id,
+      version: id,
+      file: m.name,
+      ord: row?.ord || ord,
+      page,
+      second: sec,
+      task: taskId,
+      loc,
+      label: (loc + ' · ' + (row?.body?.slice(0, 35) || m.name)).slice(0, 170),
+    })
+  }
   return (
     <>
       <Heading
         title={m.name}
         subtitle={c.title + ' · ' + sizeLabel(v.size) + ' · ' + when(v.at)}
-        back={() => (route[4] ? go('task', c.id, route[4]) : go('library', c.id))}
+        back={() => (route[4] && taskId ? go('task', c.id, taskId) : go('library', c.id))}
       >
         <select aria-label="版本" value={id} onChange={(e) => go('reader', c.id, e.target.value)}>
           {m.versions.map((id, i) => (
@@ -741,6 +910,27 @@ export function Reader() {
           <Download />
           原件
         </a>
+        {formatted && latest && (
+          <button
+            className="secondary"
+            onClick={() =>
+              run(async () => {
+                const r = await api('note/' + c.id + '/' + v.id)
+                open('upload', {
+                  mode: '笔记',
+                  course: c.id,
+                  id: m.id,
+                  previous: v.id,
+                  title: m.name.replace(/\.(md|markdown)$/i, ''),
+                  content: r.content,
+                })
+              })
+            }
+          >
+            <NotebookPen />
+            编辑笔记
+          </button>
+        )}
         <button className="primary" onClick={() => open('upload', { course: c.id, id: m.id })}>
           <Plus />
           新版本
@@ -774,9 +964,57 @@ export function Reader() {
             </button>
           </div>
         </div>
+        <div className="row wrap mt12">
+          <button className="textbtn" onClick={mark} disabled={!ready}>
+            <BookmarkPlus />
+            在这里加书签
+          </button>
+          {m.versions.length > 1 && (
+            <button
+              className="textbtn"
+              onClick={() => open('versions', { course: c.id, id: m.id, version: id })}
+            >
+              对比与恢复
+            </button>
+          )}
+          <small>
+            {positionError ? '位置同步失败，联网后重试' : '阅读位置随路线保存'} · {bookmarks.length} 个书签
+          </small>
+        </div>
+        {sourceInfo.restoredFrom && (
+          <small>本版从 V{m.versions.indexOf(sourceInfo.restoredFrom) + 1} 恢复，历史仍可查看。</small>
+        )}
+        {!!bookmarks.length && (
+          <div className="bookmarks">
+            {bookmarks.map((b) => (
+              <div className="row" key={b.id}>
+                <button
+                  className="quiet"
+                  onClick={() => go('reader', c.id, id, String(b.ord), b.task || 'course', b.id)}
+                >
+                  <Bookmark />
+                  {b.label}
+                </button>
+                <button
+                  className="icon"
+                  aria-label={'移除书签 ' + b.label}
+                  onClick={() =>
+                    open('confirm', {
+                      title: '移除这个书签？',
+                      message: b.label,
+                      a: { op: 'bookmark.remove', course: c.id, id: b.id },
+                    })
+                  }
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         {m.note && <div className="note">{m.note}</div>}
-        {m.url && (
-          <a href={m.url} className="link mt8" target="_blank" rel="noreferrer">
+        {(sourceInfo.url || (latest && m.url)) && (
+          <a href={sourceInfo.url || m.url} className="link mt8" target="_blank" rel="noreferrer">
             <Globe />
             查看原始网页
           </a>
@@ -894,15 +1132,36 @@ export function Reader() {
                     {r.start != null && <Play />}
                     {r.loc}
                   </button>
-                  {latest && ['ready', 'partial'].includes(v.status) && (
+                  <div className="inline">
                     <button
                       className="icon"
-                      aria-label="校订"
-                      onClick={() => open('correct', { course: c.id, version: v.id, row: r })}
+                      title="摘记到学习档案"
+                      aria-label={'摘记片段 ' + r.ord}
+                      onClick={() =>
+                        open('memory', {
+                          course: c.id,
+                          task: taskId,
+                          version: id,
+                          ord: r.ord,
+                          file: m.name,
+                          loc: r.loc,
+                          excerpt: r.body,
+                          content: r.body,
+                        })
+                      }
                     >
-                      <Pencil />
+                      <Save />
                     </button>
-                  )}
+                    {latest && ['ready', 'partial'].includes(v.status) && (
+                      <button
+                        className="icon"
+                        aria-label="校订"
+                        onClick={() => open('correct', { course: c.id, version: v.id, row: r })}
+                      >
+                        <Pencil />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div
                   className={
@@ -949,7 +1208,15 @@ export function Reader() {
           </div>
           {!hits && v.parts > 60 && (
             <div className="row">
-              <button className="quiet" disabled={offset <= 1} onClick={() => move(Math.max(1, offset - 60))}>
+              <button
+                className="quiet"
+                disabled={offset <= 1}
+                onClick={() => {
+                  const n = Math.max(1, offset - 60)
+                  move(n)
+                  focus(n)
+                }}
+              >
                 上一组
               </button>
               <small>
@@ -958,7 +1225,10 @@ export function Reader() {
               <button
                 className="quiet"
                 disabled={offset + parts.length > v.parts}
-                onClick={() => move(offset + parts.length)}
+                onClick={() => {
+                  move(offset + parts.length)
+                  focus(offset + parts.length)
+                }}
               >
                 下一组
               </button>

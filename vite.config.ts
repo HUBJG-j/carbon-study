@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { earlyRequest } from './server/bootstrap.ts'
+const outDir = process.env.CML_STAGE === '1' ? 'verification/stage-dist' : 'dist'
 
 function fastShell(): Plugin {
   return {
@@ -14,7 +15,7 @@ function fastShell(): Plugin {
       return [{ tag: 'script', children: earlyRequest, injectTo: 'head-prepend' }]
     },
     closeBundle() {
-      const dist = path.resolve('dist')
+      const dist = path.resolve(outDir)
       const read = (f: string) => fs.readFileSync(path.join(dist, f), 'utf8')
       const html = read('index.html')
       if (!html.includes('<script>' + earlyRequest + '</script>'))
@@ -50,5 +51,5 @@ function fastShell(): Plugin {
 export default defineConfig({
   plugins: [react(), fastShell()],
   server: { proxy: { '/api': 'http://127.0.0.1:4178' } },
-  build: { chunkSizeWarningLimit: 900 },
+  build: { outDir, emptyOutDir: true, chunkSizeWarningLimit: 900 },
 })

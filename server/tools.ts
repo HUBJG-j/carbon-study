@@ -18,20 +18,26 @@ const common = { course: key, branch: key.optional() }
 export const specs = {
   get_learning_context: {
     help: '获取当前课程、任务、相关记忆和教学接力摘要。',
-    schema: z.object({ ...common, task, query: query.optional() }),
+    schema: z.object({
+      ...common,
+      task,
+      query: query.optional(),
+      taskOffset: z.number().int().min(0).default(0),
+    }),
   },
   search_materials: {
     help: '在当前路线资料中混合搜索，返回可定位的版本、页码或时间。',
     schema: z.object({ ...common, query, limit: z.number().int().min(1).max(40).default(12) }),
   },
   read_material: {
-    help: '按版本、片段序号、页码或秒数范围读取资料原文。',
+    help: '按版本、片段序号、章节、页码或秒数范围读取资料原文。',
     schema: z.object({
       ...common,
       version: key,
       from: z.number().int().positive().default(1),
       limit: z.number().int().min(1).max(100).default(20),
       page: z.number().int().positive().optional(),
+      section: query.optional(),
       start: z.number().nonnegative().optional(),
       end: z.number().nonnegative().optional(),
     }),
@@ -115,14 +121,61 @@ export function visible(d: Lab, c: Course) {
   }
   return list
 }
-export function context(d: Lab, c: Course, task?: string, q?: string) {
+// Questions in Chinese usually have no whitespace. Prefer rare overlapping phrases to
+// common particles and keep a window around the hit, even for very old long notes.
+export function recall(records: Memory[], question: string) {
+  const tokens = new Set<string>()
+  const normalized = question.trim().toLowerCase().slice(0, 240)
+  for (const word of normalized.match(/[\p{Script=Han}]+|[a-z0-9_]+/gu) || []) {
+    if (word.length >= 2 || normalized.length === 1) tokens.add(word)
+    if (/\p{Script=Han}/u.test(word))
+      for (const width of [2, 3, 4]) {
+        for (let i = 0; i + width <= word.length; i++) tokens.add(word.slice(i, i + width))
+      }
+    if (tokens.size >= 120) break
+  }
+  if (!tokens.size) return []
+  const terms = [...tokens].slice(0, 120)
+  const df = new Map<string, number>()
+  const hits = records
+    .map((m, index) => {
+      const text = m.text.toLowerCase()
+      const matches = terms.flatMap((t) => {
+        const pos = text.indexOf(t)
+        if (pos < 0) return []
+        df.set(t, (df.get(t) || 0) + 1)
+        return [{ t, pos }]
+      })
+      return { m, index, matches }
+    })
+    .filter((r) => r.matches.length)
+  return hits
+    .map(({ m, index, matches }) => {
+      let score = 0,
+        best = -1,
+        at = 0
+      for (const { t, pos } of matches) {
+        const idf = Math.log((records.length + 1) / (df.get(t)! + 0.5))
+        const weight = Math.min(10, t.length) ** 2 * (idf + 0.05)
+        if (weight > best) {
+          best = weight
+          at = pos
+        }
+        score += weight
+      }
+      return { id: m.id, at, index, score: score * (m.confirmed ? 1.13 : 1) }
+    })
+    .sort((a, b) => b.score - a.score || b.index - a.index)
+    .slice(0, 6)
+}
+export function context(d: Lab, c: Course, task?: string, q?: string, taskOffset = 0) {
   if (task) d.task(c, task)
-  const valid = currentMemory(d.memories(c)),
-    terms = (q || '')
-      .toLowerCase()
-      .split(/[\s，。！？]+/)
-      .filter(Boolean)
-  const chosen = new Set<string>()
+  const history = d.memories(c)
+  const valid = currentMemory(history)
+  const matches = recall(valid, q || '')
+  const relevant = new Map(matches.map((m, i) => [m.id, { ...m, order: i }]))
+  const pins = new Set(c.pinned || [])
+  const chosen = new Set<string>(pins)
   const pick = (list: Memory[], n: number) => list.slice(-n).forEach((m) => chosen.add(m.id))
   for (const layer of layers)
     pick(
@@ -134,21 +187,56 @@ export function context(d: Lab, c: Course, task?: string, q?: string) {
       valid.filter((m) => m.task === task),
       12,
     )
-  if (terms.length)
-    pick(
-      valid.filter((m) => terms.some((t) => m.text.toLowerCase().includes(t))),
-      6,
-    )
+  for (const hit of matches) chosen.add(hit.id)
   pick(valid, 8)
   const rev = valid.filter((m) => chosen.has(m.id)).reverse()
+  const priority = (m: Memory) =>
+    pins.has(m.id)
+      ? 6
+      : m.layer === '接力' && m.task === (task || '')
+        ? 5
+        : relevant.has(m.id)
+          ? 4 - relevant.get(m.id)!.order * 0.1
+          : m.supersedes && m.confirmed
+            ? 3
+            : m.task === task && m.layer !== '原始'
+              ? 2
+              : m.layer === '偏好' || m.layer === '能力'
+                ? 1
+                : 0
+  rev.sort((a, b) => priority(b) - priority(a))
   let remain = 20000
   const memory: Memory[] = []
   for (const m of rev) {
     if (remain < 1) break
-    const text = m.text.length > 3200 ? m.text.slice(0, 1600) + '…' + m.text.slice(-1400) : m.text
-    memory.unshift({ ...m, text: text.slice(0, remain) })
+    const cap = pins.has(m.id) ? 1200 : m.layer === '原始' ? 2400 : 1280
+    const hit = relevant.get(m.id)
+    const from = hit ? Math.max(0, Math.min(m.text.length - cap, hit.at - Math.floor(cap * 0.3))) : 0
+    const text =
+      m.text.length > cap
+        ? hit
+          ? (from ? '…' : '') + m.text.slice(from, from + cap - 2) + '…'
+          : m.text.slice(0, Math.floor(cap * 0.52)) + '…' + m.text.slice(-Math.floor(cap * 0.45))
+        : m.text
+    memory.push({ ...m, text: text.slice(0, remain) })
     remain -= text.length
   }
+  const order = new Map(c.entries.map((id, i) => [id, i]))
+  memory.sort((a, b) => order.get(a.id)! - order.get(b.id)!)
+  const correct = new Map(history.filter((m) => m.supersedes).map((m) => [m.supersedes!, m]))
+  const correctedLogs = new Map<string, string>()
+  if (correct.size)
+    for (const item of history) {
+      const log = item.source.find((s) => s.startsWith('log:'))
+      if (!log || !correct.has(item.id)) continue
+      let updated = item
+      const visited = new Set<string>()
+      while (correct.has(updated.id) && !visited.has(updated.id)) {
+        visited.add(updated.id)
+        updated = correct.get(updated.id)!
+      }
+      correctedLogs.set(log.slice(4), updated.text)
+    }
   return {
     course: c.id,
     title: c.title,
@@ -157,18 +245,23 @@ export function context(d: Lab, c: Course, task?: string, q?: string) {
     exam: c.exam,
     today: dayKey(),
     focus: task ? d.task(c, task) : null,
-    tasks: c.tasks
-      .slice(0, 100)
-      .map((t) => ({
-        id: t.id,
-        chapter: t.chapter,
-        title: t.title,
-        completed: t.done,
-        estimated: t.minutes,
-        mastery: t.mastery,
-      })),
+    taskCount: c.tasks.length,
+    nextTaskOffset: taskOffset + 100 < c.tasks.length ? taskOffset + 100 : null,
+    tasks: c.tasks.slice(taskOffset, taskOffset + 100).map((t) => ({
+      id: t.id,
+      chapter: t.chapter,
+      title: t.title,
+      completed: t.done,
+      estimated: t.minutes,
+      mastery: t.mastery,
+    })),
     nextSlots: c.slots.slice(0, 24),
-    recentStudy: c.logs.slice(-8).map((l) => ({ ...l, detail: l.detail.slice(-600) })),
+    recentStudy: c.logs
+      .slice(-8)
+      .map((l) => ({ ...l, detail: (correctedLogs.get(l.id) ?? l.detail).slice(-600) })),
+    priorityMemory: memory.filter((m) => pins.has(m.id)).map((m) => m.id),
+    recalledMemory: memory.filter((m) => relevant.has(m.id)).map((m) => m.id),
+    milestones: (c.bookmarks || []).filter((b) => !task || !b.task || b.task === task).slice(-10),
     materials: c.materials.map((m) => ({
       name: m.name,
       id: m.id,
@@ -217,6 +310,9 @@ export function decide(d: Lab, a: Row) {
           ...b.slots,
         ])
         c.slots = b.slots
+      } else if (r.kind === 'add_tasks') {
+        check(Array.isArray(b.tasks) && b.tasks.length > 0 && b.tasks.length <= 16, '没有可采纳的练习')
+        for (const input of b.tasks) d.addTask(c, input)
       } else throw new Problem('未支持的草案')
       d.save(c, '采用教学建议', true)
     } else d.bump()
@@ -241,6 +337,7 @@ export async function invoke(d: Lab, lib: Library, g: Grant, name: Name, input: 
     c = d.course(a.course)
   check(
     g.expires > Date.now() &&
+      !d.get('SELECT archived FROM courses WHERE id=?', c.id)?.archived &&
       g.course === c.id &&
       g.branch === c.branch &&
       (!a.branch || a.branch === c.branch),
@@ -262,7 +359,7 @@ export async function invoke(d: Lab, lib: Library, g: Grant, name: Name, input: 
   const work = async () => {
     switch (name) {
       case 'get_learning_context':
-        return context(d, c, a.task, a.query)
+        return context(d, c, a.task, a.query, a.taskOffset)
       case 'resume_learning': {
         const list = visible(d, c)
         if (a.checkpoint) {
@@ -310,6 +407,11 @@ export async function invoke(d: Lab, lib: Library, g: Grant, name: Name, input: 
           clauses.push('(loc LIKE ? OR loc LIKE ?)')
           params.push('第 ' + a.page + ' 页%', '第 ' + a.page + ' 张%')
         }
+        if (a.section) {
+          clauses.push('instr(lower(loc),lower(?))>0')
+          params.push(a.section)
+        }
+        if (a.start != null && a.end != null) check(a.end >= a.start, '时间范围结束点不得早于开始点')
         if (a.start != null) {
           clauses.push('end>=?')
           params.push(a.start)
@@ -332,6 +434,25 @@ export async function invoke(d: Lab, lib: Library, g: Grant, name: Name, input: 
       }
       case 'append_memory':
         return d.tx(() => {
+          const refs = []
+          for (const source of a.source as string[]) {
+            if (!source.startsWith('part:')) continue
+            const pieces = source.split(':')
+            check(pieces.length === 3 && /^\d{1,8}$/.test(pieces[2]), '请提供准确的片段引用')
+            const version = pieces[1],
+              ord = Number(pieces[2]),
+              m = d.resolve(c, version)
+            const part = d.get('SELECT loc,start FROM parts WHERE version=? AND ord=?', version, ord)
+            check(part, '这份资料没有所引用的片段')
+            refs.push({
+              cite: 'M' + (refs.length + 1),
+              version,
+              ord,
+              loc: part.loc,
+              start: part.start,
+              name: m.name,
+            })
+          }
           const m = d.remember(c, {
             layer: a.layer,
             task: a.task,
@@ -341,6 +462,7 @@ export async function invoke(d: Lab, lib: Library, g: Grant, name: Name, input: 
             role: 'assistant',
             confirmed: false,
           })
+          if (refs.length) d.set('citations:' + m.id, refs)
           return { id: m.id, head: d.save(c, '外部助手 · ' + m.layer + '记录', true) }
         })
       case 'create_checkpoint':

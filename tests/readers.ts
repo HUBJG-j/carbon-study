@@ -2,6 +2,7 @@ import { Lab, base, uid } from '../server/core.ts'
 import { Library } from '../server/library.ts'
 import path from 'node:path'
 import fs from 'node:fs'
+import { Readable } from 'node:stream'
 import { setTimeout as pause } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 const folder = path.join(base, 'verification', 'fixtures')
@@ -30,6 +31,33 @@ try {
     cases['spoken.mp4'] = /\S{2,}/
   }
   const files = []
+  const note = await lib.importStream(
+    { course: id, branch: c.branch },
+    '方法代码.py',
+    Readable.from(['def f(x):\n    if x > 0:\n        return x\n    return 0\n']),
+  )
+  files.push({ ...note, name: '方法代码.py', expect: /\n        return x/ })
+  const html = await lib.importPage({
+    course: id,
+    branch: c.branch,
+    url: 'https://example.org/reading',
+    title: '静态网页样本',
+    content: '保持列向量的线性组合。\n网页正文快照。',
+  })
+  files.push({ ...html, name: '静态网页样本.html', expect: /网页正文快照/ })
+  const subtitle = await lib.importStream(
+    { course: id, branch: c.branch },
+    '对照字幕.vtt',
+    Readable.from(['WEBVTT\n\n00:00:04.200 --> 00:00:08.200\n字幕定位测试\n']),
+  )
+  files.push({ ...subtitle, name: '对照字幕.vtt', expect: /字幕定位测试/ })
+  const unknown = await lib.importStream(
+    { course: id, branch: c.branch },
+    '归档材料.bin',
+    Readable.from([Buffer.from([0, 1, 2, 3])]),
+  )
+  assert.equal(d.version(unknown.version).status, 'stored')
+  assert.deepEqual(fs.readFileSync(lib.path(unknown.hash)), Buffer.from([0, 1, 2, 3]))
   for (const [name, expect] of Object.entries(cases)) {
     const full = path.join(folder, name)
     const f = await lib.importStream(
@@ -98,6 +126,17 @@ try {
         : JSON.stringify(parts.slice(0, 3)).slice(0, 520),
     )
     if (!pass) ok = false
+    if (v.kind === 'subtitle') {
+      assert.equal(parts[0].start, 4.2)
+      assert.equal(parts[0].end, 8.2)
+      assert(fs.readFileSync(d.where('transcripts', v.id + '.vtt'), 'utf8').includes('00:00:04.200'))
+    }
+    if (!noSpeech) {
+      const record = JSON.parse(fs.readFileSync(d.where('extracted', v.id + '.json'), 'utf8'))
+      assert.equal(record.sha256, v.hash)
+      assert.equal(record.parts.length, v.parts)
+      assert(fs.statSync(d.where('extracted', v.id + '.md')).size > 0)
+    }
     if (v.kind === 'pdf') {
       assert(fs.statSync(await lib.preview(v, 1)).size > 0)
       if (!parts.find((p) => p.loc.includes('2 页') && p.loc.includes('OCR'))) ok = false

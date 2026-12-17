@@ -19,7 +19,25 @@ export type Log = {
   credit: number
   detail: string
   at: string
+  mastery?: number
+  elapsedSeconds?: number
 }
+export type StudyTimer = {
+  id: string
+  course: string
+  branch: string
+  task: string
+  since: number | null
+  elapsed: number
+  updated: number
+}
+export function elapsedSeconds(timer: StudyTimer, time = Date.now()) {
+  return Math.floor(
+    Math.min(86400000, timer.elapsed + (timer.since === null ? 0 : Math.max(0, time - timer.since))) / 1000,
+  )
+}
+export type Position = { ord: number; page: number; second: number; at?: string; task?: string }
+export type Bookmark = Position & { id: string; version: string; label: string; task: string; at: string }
 export type Material = {
   id: string
   name: string
@@ -52,6 +70,9 @@ export type State = {
   logs: Log[]
   materials: Material[]
   entries: string[]
+  pinned?: string[]
+  bookmarks?: Bookmark[]
+  positions?: Record<string, Position>
 }
 export type Branch = { id: string; label: string; head: string; fork: string | null }
 export type Course = State & { id: string; branch: string; head: string; branches: Branch[] }

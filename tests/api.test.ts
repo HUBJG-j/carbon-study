@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { gunzipSync } from 'node:zlib'
 import { listenFixture } from './listen.ts'
 import os from 'node:os'
 import fs from 'node:fs'
@@ -135,7 +136,10 @@ test('public build files negotiate compression and cache by content hash; privat
   const name = html.body.match(/src="(\/assets\/index-[^"]+\.js)"/)?.[1]
   assert(name)
   for (const enc of ['br', 'gzip', 'identity']) {
-    const r: import('light-my-request').Response = await app.inject({ url: name, headers: { 'accept-encoding': enc } })
+    const r: import('light-my-request').Response = await app.inject({
+      url: name,
+      headers: { 'accept-encoding': enc },
+    })
     assert.equal(r.statusCode, 200)
     assert.match(String(r.headers['cache-control']), /immutable/)
     assert.match(String(r.headers.vary), /Accept-Encoding/i)
@@ -150,6 +154,28 @@ test('public build files negotiate compression and cache by content hash; privat
   assert(!String(sw.headers['cache-control']).includes('immutable'))
   assert.match((await get('state')).headers['cache-control'] as string, /no-store/)
   assert.match((await post('session', { bootstrap: true })).headers['cache-control'] as string, /no-store/)
+})
+test('large course views compress over paired links without caching private content', async (t) => {
+  const { d, c, app, cookie } = await setup(t)
+  d.edit({
+    op: 'task.update',
+    course: c.id,
+    task: c.tasks[0].id,
+    revision: d.rev(),
+    note: '课堂讨论'.repeat(3600),
+  })
+  for (const encoding of ['gzip', 'gzip;q=0, br']) {
+    const response = await app.inject({ url: '/api/state', headers: { cookie, 'accept-encoding': encoding } })
+    assert.equal(response.statusCode, 200)
+    assert.match(String(response.headers['cache-control']), /no-store/)
+    if (encoding === 'gzip') {
+      assert.equal(response.headers['content-encoding'], 'gzip')
+      assert.equal(
+        JSON.parse(gunzipSync(response.rawPayload).toString('utf8')).courses[0].tasks[0].note.length,
+        14400,
+      )
+    } else assert(!response.headers['content-encoding'])
+  }
 })
 test('grants bind to one branch, read-only rights, idempotency and owner-confirmed proposals', async (t) => {
   const { d, c, grant, tool, post, task, get } = await setup(t)
@@ -206,6 +232,32 @@ test('REST all file boundaries, source locators, original range reads, manual co
   assert.equal(search.json().hits[0].version, id)
   assert.equal((await tool('read_material', { version: id, page: 9 }, write)).json().parts[0].loc, '第 9 页')
   assert.equal((await tool('read_material', { version: id, page: 7 }, write)).json().parts.length, 0)
+  assert.equal(
+    (await tool('read_material', { version: id, section: '第 9 页' }, write)).json().parts.length,
+    1,
+  )
+  assert.equal(
+    (await tool('read_material', { version: id, section: '另一节' }, write)).json().parts.length,
+    0,
+  )
+  assert.equal((await tool('read_material', { version: id, start: 20, end: 15 }, write)).statusCode, 400)
+  const sourced = await tool(
+    'append_memory',
+    { layer: '接力', text: '回到第九页的定义', source: ['part:' + id + ':1'] },
+    write,
+  )
+  assert.equal(sourced.statusCode, 200)
+  assert.equal((await get('history/' + c.id)).json().citations[sourced.json().id][0].loc, '第 9 页')
+  assert.equal(
+    (
+      await tool(
+        'append_memory',
+        { layer: '知识', text: '错误的引用', source: ['part:' + id + ':44'] },
+        write,
+      )
+    ).statusCode,
+    400,
+  )
   assert.equal(
     (await tool('read_material', { version: id, start: 14, end: 22 }, write)).json().parts.length,
     1,
