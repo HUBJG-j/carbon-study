@@ -247,7 +247,7 @@ export function FlowBoard({ course: c, locate }: { course: Course; locate?: (nod
             <Plus />
           </button>
         </div>
-        <a className="quiet" download="CML-flow.json" href={'/api/' + base}>
+        <a className="quiet" download="CML-flow.json" href={'/api/' + base + '&download=1'}>
           <Download />
           流程 JSON
         </a>

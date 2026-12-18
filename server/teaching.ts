@@ -81,7 +81,7 @@ export class Mesh {
       this.launch()
       this.init = this.rpc('initialize', {
         protocolVersion: '2025-06-18',
-        clientInfo: { name: 'carbon-model-lab', version: '2.0.0' },
+        clientInfo: { name: 'carbon-model-lab', version: '2.1.0' },
         capabilities: {},
       }).then(() => {
         this.proc?.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')

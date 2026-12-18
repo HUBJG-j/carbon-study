@@ -72,7 +72,7 @@ function Pairing({ onReady }: { onReady: (snapshot?: Data) => void }) {
     <main className="launch">
       <img src="/mark.svg" width={58} alt="CML" />
       <h1>连接到你的训练台</h1>
-      <p>在已配对的电脑打开「设置 → 手机连接」，输入电脑上生成的 8 位配对码。</p>
+      <p>在电脑端打开「设置 → 手机连接 → 生成配对码」，在这里输入 8 位数字。</p>
       <form
         onSubmit={async (e) => {
           e.preventDefault()
@@ -105,6 +105,11 @@ function Pairing({ onReady }: { onReady: (snapshot?: Data) => void }) {
           配对并打开
           <ArrowRight />
         </button>
+        {!/CMLAndroid\//.test(navigator.userAgent) && (
+          <a className="quiet" href="/install">
+            安装到手机或 iPad
+          </a>
+        )}
       </form>
     </main>
   )
@@ -329,8 +334,12 @@ function Dialogs({ x }: { x: DialogState }) {
 function App() {
   const [room, setRoom] = useState<RoomLink | null>(lastRoom)
   const lead = useCallback((next: RoomLink | null) => {
-    if (next?.session) sessionStorage.setItem('cml-room', JSON.stringify(next))
-    else sessionStorage.removeItem('cml-room')
+    try {
+      if (next?.session) sessionStorage.setItem('cml-room', JSON.stringify(next))
+      else sessionStorage.removeItem('cml-room')
+    } catch {
+      /* A restricted WebView can still use the current classroom. */
+    }
     setRoom(next)
   }, [])
   const [data, setData] = useState<Data>(),
@@ -426,6 +435,44 @@ function App() {
     menu(false)
   }, [])
   const close = useCallback(() => setModal(null), [])
+  useEffect(() => {
+    // Android's system back and tablets with an external keyboard close the
+    // frontmost layer before moving in page history. Classroom owns its drafts.
+    const back = (event: Event) => {
+      if (event.defaultPrevented) return
+      const dialog = document.querySelector('.dialog')
+      if (dialog) {
+        event.preventDefault()
+        dialog.querySelector<HTMLButtonElement>('.dialog-title button[aria-label="关闭"]')?.click()
+      } else if (room) {
+        if (!room.session) {
+          event.preventDefault()
+          lead(null)
+        }
+      } else if (tutor) {
+        event.preventDefault()
+        teach(false)
+      } else if (mobile) {
+        event.preventDefault()
+        menu(false)
+      }
+    }
+    window.addEventListener('cml:back', back)
+    const today = (event: Event) => {
+      if (room || document.querySelector('.dialog')) {
+        event.preventDefault()
+        notice('请先保存并退出当前课堂或编辑窗口。')
+      } else {
+        menu(false)
+        teach(false)
+      }
+    }
+    window.addEventListener('cml:today', today)
+    return () => {
+      window.removeEventListener('cml:back', back)
+      window.removeEventListener('cml:today', today)
+    }
+  }, [room, tutor, mobile, lead, notice])
   useEffect(() => {
     void boot()
     const sw = navigator.serviceWorker

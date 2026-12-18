@@ -327,7 +327,10 @@ export function Modal({
     }
     window.addEventListener('keydown', key)
     const t = setTimeout(() => {
-      ;(el?.querySelector<HTMLElement>('[data-first],input:not([type="hidden"]),textarea') || el)?.focus()
+      // Never pull focus back from the next field during a fast tap, autofill or IME composition.
+      if (!el?.isConnected || el.contains(document.activeElement)) return
+      const first = el.querySelector<HTMLElement>('[data-first],input:not([type="hidden"]),textarea')
+      ;(first || el).focus({ preventScroll: true })
     }, 50)
     return () => {
       document.body.style.overflow = previous

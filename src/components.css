@@ -447,6 +447,44 @@ details summary {
 .pairdisplay code {
   font-size: 12px;
 }
+.pair-subtitle {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 14px;
+}
+.install-clients {
+  margin-top: 19px;
+  padding-top: 17px;
+  border-top: 1px solid var(--line);
+}
+.install-clients h3 {
+  font-size: 15px;
+  color: var(--green);
+}
+.install-clients p {
+  margin-top: 7px;
+}
+.install-clients .install-qr {
+  gap: 16px;
+  margin: 14px 0;
+}
+.install-clients .install-qr img {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  flex: none;
+}
+.install-clients .install-qr small {
+  font-size: 12px;
+}
+.install-clients .secondary {
+  margin-top: 6px;
+}
+@media (max-width: 540px) {
+  .install-clients .install-qr {
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+}
 .tutor {
   position: fixed;
   display: flex;

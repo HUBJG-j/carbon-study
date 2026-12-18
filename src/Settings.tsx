@@ -11,6 +11,8 @@ import {
   Loader2,
   LockKeyhole,
   Clock3,
+  Download,
+  TabletSmartphone,
 } from 'lucide-react'
 import {
   api,
@@ -65,6 +67,12 @@ export function Settings() {
         <div className="panel">
           <h3>已连接到电脑端</h3>
           <p>主库、备份口令、模型服务及设备授权仅在本机管理。可在这里调整学习时间预算。</p>
+          {!/CMLAndroid\//.test(navigator.userAgent) && (
+            <a className="secondary mt12" href="/install">
+              <TabletSmartphone />
+              安装到手机或 iPad
+            </a>
+          )}
           <div className="actions mt">
             <button className="secondary" onClick={() => open('budget')}>
               学习时间预算
@@ -93,7 +101,7 @@ export function Settings() {
   const bk = data.backup
   return (
     <>
-      <Heading title="设置" subtitle="Carbon Model Lab 2.0.0 · 本机数据与连接" />
+      <Heading title="设置" subtitle="Carbon Model Lab 2.1.0 · 本机数据与连接" />
       <div className="settingsgrid">
         <section className="panel">
           <h2 className="sectionheading">
@@ -253,8 +261,8 @@ export function Settings() {
             手机连接
           </h2>
           <p className="mt12">
-            电脑与手机都登录同一 Tailscale
-            私人网络，电脑需开机且不休眠。手机浏览器打开私人地址，再输入一次性配对码。
+            电脑和移动设备需连接同一 Tailscale
+            私人网络。电脑需开机且不休眠。扫码打开网页版，或用下方安装码获取应用。
           </p>
           <div className="info">
             {network || settings.tailURL || '检查私人网络是否已配置'}
@@ -279,6 +287,7 @@ export function Settings() {
             <div className="pairdisplay">
               <img src={settings.qr} width="132" height="132" alt="私人访问地址二维码" />
               <div>
+                <b className="pair-subtitle">训练台首页</b>
                 <code>{settings.tailURL}</code>
                 {code && (
                   <>
@@ -333,6 +342,33 @@ export function Settings() {
             >
               生成配对码
             </button>
+          </div>
+          <div className="install-clients">
+            <h3 className="inline">
+              <TabletSmartphone />
+              安装手机与平板应用
+            </h3>
+            {settings.installQR && (
+              <div className="pairdisplay install-qr">
+                <img width="136" height="136" src={settings.installQR} alt="客户端安装页二维码" />
+                <div>
+                  <b>扫码下载 APK 或查看 iPad 指引</b>
+                  <p>
+                    安卓下载 APK 后，回安装页点「用安卓版打开」。iPad 用 Safari 前往首页，再添加到主屏幕。
+                  </p>
+                  <small>二维码只含私人安装网址，不含配对码。</small>
+                </div>
+              </div>
+            )}
+            {settings.android ? (
+              <a className="secondary" href="/install/CML-Android.apk" download>
+                <Download />
+                下载 Android APK · {settings.android.version}
+              </a>
+            ) : (
+              <small>此主机暂未发布已签名的 Android 客户端。</small>
+            )}
+            <p>从新应用打开后，点上方「生成配对码」。已配对的网页仍可继续使用。</p>
           </div>
         </section>
         <section className="panel">

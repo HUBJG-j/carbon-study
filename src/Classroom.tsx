@@ -716,6 +716,16 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
       await change('pause')
     })
   const resume = () => (permitted ? run(() => change('resume')) : open('authorize'))
+  useEffect(() => {
+    const back = (event: Event) => {
+      if (event.defaultPrevented || document.querySelector('.dialog')) return
+      event.preventDefault()
+      if (anchor) show('')
+      else if (!busy && !closing.current) void exit()
+    }
+    window.addEventListener('cml:back', back)
+    return () => window.removeEventListener('cml:back', back)
+  })
   function pickTeacher() {
     set(settings(teacher))
     open('teacher')

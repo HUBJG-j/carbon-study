@@ -1,7 +1,9 @@
-# 碳基小模型训练台 · CML 2.0.0
+# 碳基小模型训练台 · CML 2.1.0
 
 - 单人本机服务：React + Fastify + Node SQLite，主库和独立加密备份盘由本地安装配置指定。不要将真实学习数据、访问令牌、模型、日志或设备配置上传仓库。
-- 启动入口 scripts/desktop.pyw；安装及回退见 README.md。仅监听回环地址，手机使用私有 Serve 与一次性配对。绑定前必须核实登录和现有端口，不用 Funnel。
+- Windows 独立窗口 CML.exe 使用 WebView2，桌面和开始菜单由 clients/windows/Install.ps1 管理。scripts/desktop.pyw 只管后台，保留浏览器回退。仅监听回环地址，手机使用私有 Serve 与一次性配对，不用 Funnel。
+- 手机连接增加私人 /install 与 APK 安装码。安卓包使用当前 Windows 用户独立签名，更新沿用原身份；不可提交签名材料。iPad 首选 Safari 主屏幕，另有未签名的 Swift App Playground 工程。步骤与边界见 CLIENTS.md。
+- 已核对 Windows 隐藏窗口、Android 15 模拟器安装和私人入口、WebKit 平板视口的配对与课堂。模拟器及 WebKit 不等同于实体机蜂窝网络或 Apple 签名验收。
 - 日计划支持锁定、缺口及确认后替换；课程的每条学习路线保存独立历史。用户纠正不覆盖原话，新路线只继承所选节点以前的资料和记忆。
 - 本地解析包括 OCR、分段转写、中文短词和向量检索。原始内容不随机器改写，识别建议需用户核对。十一项 MCP/REST 工具见 API.md。
 - 单一 AI 入口分自主、辅助、主讲。辅助逐轮预览；全页主讲按场次、路线、目的服务授权。保留 jobId 与原生轮次标识，断线只查询，不盲目重派、改号或换端。

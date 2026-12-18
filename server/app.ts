@@ -33,6 +33,7 @@ import { saveRouteCopies, exportRoute, teachingNotes } from './export.ts'
 import { earlyDigest } from './bootstrap.ts'
 import { courseGuard, graph, events } from './flow.ts'
 import { photo, uploadPhoto, confirmPhotoText } from './photos.ts'
+import { appLinks, clientVersion, mountClients } from './clients.ts'
 
 const arg = (a: any) => a as Row
 const zipJSON = promisify(gzip)
@@ -278,7 +279,8 @@ export async function createApp(cfg: Config) {
       .header('Content-Length', buf.length)
     return buf
   })
-  app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: '2.0.0' }))
+  const android = mountClients(app, cfg, () => tail)
+  app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: clientVersion }))
   app.post('/api/local-stop', async (r) => {
     owner(r)
     check(halt && r.headers['x-cml-stop'] === halt, '未授权的停止操作', 403)
@@ -325,7 +327,18 @@ export async function createApp(cfg: Config) {
       pin = undefined
       d.set('lastDevicePair', new Date().toISOString())
     }
-    const key = give(here ? '本机浏览器' : '手机 · ' + dayKey(), here ? 'owner' : 'device', here ? 14 : 60)
+    const ua = r.headers['user-agent'] || ''
+    // A client label is display-only. Authentication always uses host and cookie scope.
+    const label = /CMLAndroid\//.test(ua)
+      ? 'Android 应用'
+      : /CMLiPad\/|iPad|iPhone|Macintosh.*Mobile/.test(ua)
+        ? 'iPad / iPhone'
+        : '手机浏览器'
+    const key = give(
+      here ? '本机浏览器' : label + ' · ' + dayKey(),
+      here ? 'owner' : 'device',
+      here ? 14 : 60,
+    )
     res.header(
       'Set-Cookie',
       'cml_sid=' +
@@ -570,8 +583,10 @@ export async function createApp(cfg: Config) {
       c = courseGuard(d, a)
     return res.type('image/png').send(photo(d, c, a.session, a.hash).bytes)
   })
-  app.get('/api/flow/:course', async (r) => {
+  app.get('/api/flow/:course', async (r, res) => {
     const c = courseGuard(d, { course: arg(r.params).course, branch: arg(r.query).branch })
+    if (arg(r.query).download === '1')
+      res.header('Content-Disposition', 'attachment; filename="CML-flow.json"')
     return graph(d, c)
   })
   app.post('/api/teach/preview', async (r) => {
@@ -607,6 +622,10 @@ export async function createApp(cfg: Config) {
       ),
       providers: d.kv<Row[]>('providers', []),
       tailURL: tail,
+      android,
+      installQR: appLinks(tail)
+        ? await QRCode.toDataURL(appLinks(tail)!.landing, { width: 260, margin: 2 })
+        : '',
       qr: tail ? await QRCode.toDataURL(tail, { width: 200, margin: 1 }) : '',
       mesh: fs.existsSync(teach.mesh.file),
       parser: fs.existsSync(d.cfg.python || path.join(base, '.venv', 'Scripts', 'python.exe')),

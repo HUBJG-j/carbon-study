@@ -50,9 +50,17 @@ function Add-Link([string]$folder,[string]$name,[bool]$open){
  $ws=New-Object -ComObject WScript.Shell
  $lnk=$ws.CreateShortcut($link)
  if((Test-Path -LiteralPath $link) -and ($lnk.WorkingDirectory -ne $root -or $lnk.Description -ne 'Carbon Model Lab · 碳基小模型训练台')){throw 'Existing non-CML shortcut is protected.'}
- $lnk.TargetPath=$python
- $lnk.Arguments='"'+$launch+'"'+$(if($open){' --open'}else{''})
- $lnk.WorkingDirectory=$root;$lnk.IconLocation=$ico+',0';$lnk.WindowStyle=7
+ $local=[Environment]::GetFolderPath('LocalApplicationData')
+ $native=Join-Path $local 'Programs/CarbonModelLab/CML.exe'
+ $marker=Join-Path $local 'CarbonModelLab/host-root.txt'
+ if($open -and (Test-Path -LiteralPath $native) -and (Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker -Raw).Trim() -eq $root){
+  $lnk.TargetPath=$native;$lnk.Arguments='';$lnk.IconLocation=$native+',0';$lnk.WindowStyle=1
+ }else{
+  $lnk.TargetPath=$python
+  $lnk.Arguments='"'+$launch+'"'+$(if($open){' --open'}else{''})
+  $lnk.IconLocation=$ico+',0';$lnk.WindowStyle=7
+ }
+ $lnk.WorkingDirectory=$root
  $lnk.Description='Carbon Model Lab · 碳基小模型训练台';$lnk.Save()
  if(!(Test-Path -LiteralPath $link)){throw 'Shortcut was not created'}
  Write-Output ('Verified shortcut: '+$name)

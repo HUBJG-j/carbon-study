@@ -9,7 +9,7 @@ if (!token) throw Error('请从训练台为该客户端单独授权，在启动�
 const root = new URL(process.env.CML_URL || 'http://127.0.0.1:4178')
 if (!['127.0.0.1', 'localhost'].includes(root.hostname) || !['http:', 'https:'].includes(root.protocol))
   throw Error('MCP 适配器只连接本机训练台')
-const server = new McpServer({ name: 'carbon-model-lab', version: '2.0.0' })
+const server = new McpServer({ name: 'carbon-model-lab', version: '2.1.0' })
 for (const [name, spec] of Object.entries(specs)) {
   const write = 'write' in spec
   const inputSchema = {

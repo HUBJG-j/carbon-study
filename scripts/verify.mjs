@@ -33,6 +33,20 @@ if (process.argv.includes('--full')) {
   run(node, '--disable-warning=ExperimentalWarning', 'tests/browser.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/journey.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/lesson-browser.ts')
+  run(node, '--disable-warning=ExperimentalWarning', 'tests/client-views.ts')
+  if (process.env.CML_CHECK_CLIENTS === '1' && process.platform === 'win32') {
+    for (const platform of ['android', 'windows'])
+      run(
+        'pwsh.exe',
+        '-NoProfile',
+        '-NonInteractive',
+        '-File',
+        'clients/' + platform + '/Build.ps1',
+        '-CheckOnly',
+      )
+    run(node, 'clients/apple/Package.mjs', '--check-only')
+    run(node, '--disable-warning=ExperimentalWarning', 'tests/desktop-probe.ts')
+  }
   if (process.env.CML_REFERENCE)
     run(node, '--disable-warning=ExperimentalWarning', 'tests/lesson-reference.ts')
   process.env.CML_FAST_CHECK = '1'
@@ -45,6 +59,6 @@ if (process.argv.includes('--full')) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      "$ErrorActionPreference='Stop'; Get-ChildItem scripts -Filter '*.ps1' | ForEach-Object { $err=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$err); if($err){throw $err[0].Message} }; 'Windows script syntax verified'",
+      "$ErrorActionPreference='Stop'; Get-ChildItem scripts,clients -Recurse -Filter '*.ps1' | ForEach-Object { $err=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$err); if($err){throw $err[0].Message} }; 'Windows script syntax verified'",
     )
 }
