@@ -12,6 +12,7 @@ const output = path.join(root, 'release')
 const files = [
   'Package.swift',
   'StudyApp.swift',
+  'PrivateNetwork.swift',
   'BrowserController.swift',
   'Endpoint.swift',
   'Assets.xcassets/Contents.json',
@@ -87,6 +88,6 @@ if (!process.argv.includes('--check-only')) {
   assert.equal(createHash('sha256').update(fs.readFileSync(artifact)).digest('hex'), sha)
 }
 console.log(
-  'PASS: source-only CML.swiftpm; iPad/iPhone; 7 files including 1024px RGB icon; no signatures or configuration. SHA256:',
+  'PASS: source-only CML.swiftpm; iPad/iPhone; 8 files including 1024px RGB icon; no signatures or configuration. SHA256:',
   sha,
 )

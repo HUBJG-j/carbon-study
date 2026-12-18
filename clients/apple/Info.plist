@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>app.carbonmodellab.study</string>
+  <key>CFBundleName</key><string>CML</string>
+  <key>CFBundleDisplayName</key><string>碳基小模型训练台</string>
+  <key>CFBundleExecutable</key><string>CML</string>
+  <key>CFBundleVersion</key><string>30000</string>
+  <key>CFBundleShortVersionString</key><string>3.0.0</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+  <key>MinimumOSVersion</key><string>18.1</string>
+  <key>LSRequiresIPhoneOS</key><true/>
+  <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+  <key>UILaunchScreen</key><dict/>
+  <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+  <key>UISupportedInterfaceOrientations</key><array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UISupportedInterfaceOrientations~ipad</key><array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>NSCameraUsageDescription</key><string>仅在你选择拍照时拍摄作答、讲义或提问图片。</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>选取你希望附到课堂或资料库的照片。</string>
+  <key>NSMicrophoneUsageDescription</key><string>仅在你主动录制带声音的资料时使用。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>通过应用内的私网连接你的学习主机。</string>
+</dict>
+</plist>

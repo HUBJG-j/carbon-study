@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import Network
 
 @MainActor
 final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
@@ -13,13 +14,20 @@ final class BrowserController: NSObject, ObservableObject, WKNavigationDelegate,
     private var destination: URL?
     private var downloadID: ObjectIdentifier?
 
-    init(host: PrivateHost) {
+    init(host: PrivateHost, port: UInt16?) {
         self.host = host
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        #if CML_EMBEDDED
+        // Use the same private TLS path for pages, Fetch, uploads and WKDownload.
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port ?? 0) ?? .any)
+        var tunnel = ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: nil)
+        tunnel.allowFailover = false
+        config.websiteDataStore.proxyConfigurations = [tunnel]
+        #endif
         config.allowsInlineMediaPlayback = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.applicationNameForUserAgent = "CMLiPad/2.1.0"
+        config.applicationNameForUserAgent = "CMLiPad/3.0.0"
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
         web.navigationDelegate = self

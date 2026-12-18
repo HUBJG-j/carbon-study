@@ -20,7 +20,7 @@ struct StudyRoot: View {
     var body: some View {
         Group {
             if !editing, let host = PrivateHost(address) {
-                LectureWindow(host: host) {
+                PrivateStudy(host: host) {
                     input = address
                     editing = true
                 }.id(host.url.absoluteString)
@@ -32,7 +32,7 @@ struct StudyRoot: View {
                             Label("CML  /  碳基小模型训练台", systemImage: "atom")
                                 .font(.headline).foregroundStyle(green)
                             Text("连接你的训练台").font(.largeTitle.bold())
-                            Text("打开 Tailscale，连接与电脑相同的私人网络。然后在电脑端的设置中找到「手机连接」。")
+                            Text("输入电脑「设置 → 手机连接」中的私人地址。独立版首次通过 Tailscale 授权，随后自动连接。")
                                 .foregroundStyle(.secondary)
                             TextField("粘贴电脑显示的私人 HTTPS 地址", text: $input)
                                 .textInputAutocapitalization(.never)
@@ -88,15 +88,19 @@ struct SaveSheet: UIViewControllerRepresentable {
 @MainActor
 struct LectureWindow: View {
     let host: PrivateHost
+    let route: String
+    let logout: () -> Void
     let edit: () -> Void
     @StateObject private var controller: BrowserController
     @State private var changing = false
     @State private var reloading = false
 
-    init(host: PrivateHost, edit: @escaping () -> Void) {
+    init(host: PrivateHost, port: UInt16?, route: String, logout: @escaping () -> Void, edit: @escaping () -> Void) {
+        self.route = route
+        self.logout = logout
         self.host = host
         self.edit = edit
-        _controller = StateObject(wrappedValue: BrowserController(host: host))
+        _controller = StateObject(wrappedValue: BrowserController(host: host, port: port))
     }
 
     var body: some View {
@@ -104,12 +108,15 @@ struct LectureWindow: View {
             HStack(spacing: 16) {
                 Button { controller.back() } label: { Image(systemName: "chevron.backward") }
                     .accessibilityLabel("返回")
-                Label("CML  ·  私人课堂", systemImage: "atom").font(.subheadline.bold())
+                Label("CML  ·  " + route, systemImage: "atom").font(.subheadline.bold())
                 Spacer()
                 if controller.waiting { ProgressView().controlSize(.small) }
                 Menu {
                     Button("重新连接") { reloading = true }
                     Button("更换电脑") { changing = true }
+                    #if CML_EMBEDDED
+                    Button("退出本应用的私网", action: logout)
+                    #endif
                 } label: { Image(systemName: "ellipsis.circle").font(.title3) }
             }
             .padding(.horizontal, 18).frame(minHeight: 44)
