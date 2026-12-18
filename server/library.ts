@@ -63,8 +63,35 @@ export const mimeFor = (n: string) =>
   )[path.extname(n).slice(1).toLowerCase()] || 'application/octet-stream'
 const safeName = (s: any) => txt(s, 240, true).replace(/[\u0000-\u001f\\/:*?"<>|]/g, '_')
 const publicIP = (ip: string) => ipaddr.process(ip).range() === 'unicast'
-async function page(url: string, hops = 0): Promise<Buffer> {
+export async function page(
+  url: string,
+  hops = 0,
+  tool?: {
+    json?: boolean
+    pdf?: boolean
+    contentType?: string
+    final?: string
+    limit?: number
+    signal: AbortSignal
+  },
+): Promise<Buffer> {
   const u = new URL(link(url))
+  if (tool) {
+    check(u.protocol === 'https:' && !u.port && !u.hash, '仅允许标准 HTTPS 公开网页')
+    check(
+      !/^(?:localhost|.*\.(?:ts\.net|localhost|local|internal|home|lan|onion))\.?$/i.test(u.hostname),
+      '不抓取私人及本地网络页面',
+    )
+    check(
+      ![...u.searchParams.keys()].some((k) =>
+        /token|auth|pass(word)?|key|secret|session|signature|cookie|code_verifier/i.test(k),
+      ),
+      '不要传递带授权参数的网页链接',
+    )
+    if (hops && tool.final)
+      check(new URL(tool.final).origin === u.origin, '跨站重定向未跟随，请核对后直接提供目标网址')
+    tool.final = u.href
+  }
   check(hops <= 4 && (!u.port || ['80', '443'].includes(u.port)), '网页地址不适合归档')
   const ips = await dns.lookup(u.hostname.replace(/^\[|\]$/g, ''), { all: true })
   check(ips.length > 0 && ips.every((i) => publicIP(i.address)), '不抓取本地及专用网络页面')
@@ -75,13 +102,17 @@ async function page(url: string, hops = 0): Promise<Buffer> {
       {
         agent: false,
         headers: {
-          'user-agent': 'CarbonModelLab/1.0 (personal reading archive)',
-          accept: 'text/html,text/plain',
+          'user-agent': 'CarbonModelLab/2.2 (personal learning; public references)',
+          accept: tool?.json
+            ? 'application/json'
+            : tool?.pdf
+              ? 'text/html,text/plain,application/pdf'
+              : 'text/html,text/plain',
           'accept-encoding': 'identity',
         },
         family: ip.family,
         lookup: (_host, _opts, cb) => cb(null, ip.address, ip.family),
-        signal: AbortSignal.timeout(20000),
+        signal: tool?.signal || AbortSignal.timeout(20000),
       },
       resolve,
     )
@@ -89,17 +120,24 @@ async function page(url: string, hops = 0): Promise<Buffer> {
   })
   if (res.statusCode && [301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
     res.destroy()
-    return page(new URL(res.headers.location, u).href, hops + 1)
+    return page(new URL(res.headers.location, u).href, hops + 1, tool)
   }
-  check(
-    res.statusCode === 200 && /^text\/(html|plain)/i.test(res.headers['content-type'] || ''),
-    '未获取到公开的网页正文，可改用粘贴正文',
-  )
+  const mime = (res.headers['content-type'] || '').toLowerCase().split(';')[0].trim()
+  if (tool) tool.contentType = mime
+  if (
+    res.statusCode !== 200 ||
+    !(tool?.json
+      ? mime === 'application/json'
+      : ['text/html', 'text/plain'].includes(mime) || (tool?.pdf && mime === 'application/pdf'))
+  ) {
+    res.destroy()
+    throw new Problem('未获取到公开网页正文，请检查链接或改用资料导入')
+  }
   const chunks: Buffer[] = []
   let length = 0
   for await (const b of res) {
     length += b.length
-    check(length < 12 * 1024 ** 2, '网页过大，请上传文件')
+    check(length < (tool?.limit || 12 * 1024 ** 2), '网页过大，请上传文件')
     chunks.push(b)
   }
   return Buffer.concat(chunks)

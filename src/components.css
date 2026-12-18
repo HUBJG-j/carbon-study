@@ -1,3 +1,63 @@
+.training-filters {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.tasktext .training-stamp {
+  font-size: 12px;
+  white-space: nowrap;
+  padding: 2px 7px;
+  color: #4e697b;
+  background: #edf2f7;
+  border-radius: 6px;
+}
+.tasktext .stamp-today {
+  color: #256146;
+  background: #e5f1e6;
+}
+.tasktext .stamp-backlog,
+.tasktext .stamp-overdue {
+  color: #936128;
+  background: #faf0dc;
+}
+.training-calendar {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 15px;
+  display: grid;
+  gap: 6px;
+}
+.training-calendar > .row:not(:first-child) {
+  font-size: 13px;
+  color: var(--mid);
+}
+@media (max-width: 650px) {
+  .tasktext .inline:has(.training-stamp) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .switches.training-filters {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 3px;
+  }
+  .switches.training-filters button {
+    min-height: 34px;
+    justify-content: center;
+  }
+  .courseIntro .courseLinks {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .courseIntro .courseLinks button {
+    min-width: 0;
+    min-height: 55px;
+    padding: 5px 0;
+    font-size: 12px;
+    gap: 5px;
+  }
+}
 .mode-list {
   display: grid;
   gap: 10px;

@@ -1,4 +1,8 @@
 export type Task = {
+  /** Calendar tasks never implicitly appear in Today's list merely because they lack a slot. */
+  scheduling?: 'calendar' | 'backlog'
+  assignedBy?: 'teacher' | 'student'
+  scheduleNote?: string
   id: string
   title: string
   chapter: string
@@ -12,6 +16,7 @@ export type Task = {
 }
 export type Slot = { course: string; task: string; day: string; minutes: number; locked: boolean }
 export type Log = {
+  adjustment?: { before: number; after: number; by: 'teacher' | 'student' }
   lesson?: string
   id: string
   task: string
@@ -128,6 +133,26 @@ export const ratio = (done: number, total: number) =>
 export const total = (ns: number[]) => ns.reduce((a, b) => a + b, 0)
 export const progress = (tasks: Task[]) =>
   ratio(total(tasks.map((t) => t.done)), total(tasks.map((t) => t.minutes)))
+export function taskStatus(t: Task) {
+  return t.done >= t.minutes ? 'completed' : t.done > 0 ? 'in_progress' : 'pending'
+}
+export function trainingDay(c: Course, t: Task, today: string) {
+  const assigned = c.slots.filter((s) => s.task === t.id).sort((a, b) => a.day.localeCompare(b.day))
+  if (t.done >= t.minutes) return { kind: 'completed', label: '已完成', slots: assigned, day: '' }
+  const first = assigned[0]?.day || (!t.scheduling ? t.date || today : '')
+  const kind = !first ? 'backlog' : first < today ? 'overdue' : first === today ? 'today' : 'future'
+  const label =
+    kind === 'backlog'
+      ? '待排程'
+      : kind === 'today'
+        ? '今日训练'
+        : kind === 'overdue'
+          ? '已逾期'
+          : first === dayAdd(today, 1)
+            ? '明天'
+            : first.slice(5).replace('-', '月') + '日'
+  return { kind, label, slots: assigned, day: first }
+}
 export const minutesLabel = (n: number) =>
   n < 60 ? n + ' 分钟' : Math.floor(n / 60) + ' 小时' + (n % 60 ? ' ' + (n % 60) + ' 分钟' : '')
 export const sizeLabel = (n: number) =>
@@ -142,6 +167,16 @@ export function deadline(c: Pick<State, 'exam'>, t: Task, today: string) {
   const last = c.exam ? dayAdd(c.exam, -1) : dayAdd(today, 13)
   return t.date ? (c.exam && last < t.date ? last : t.date) : last
 }
+// The two-week default is a planning horizon, not a hard deadline for explicit dates.
+export function canSchedule(c: Pick<State, 'exam'>, t: Task, day: string, today: string) {
+  return (
+    validDay(day) &&
+    day >= today &&
+    daysTo(day, today) <= 3650 &&
+    (!t.date || day <= t.date) &&
+    (!c.exam || day < c.exam)
+  )
+}
 // Reserve fixed work first. Earliest deadlines get first claim on scarce capacity.
 // Distribute each deadline cohort over its remaining days, then fill tasks in chapter order.
 export function plan(courses: Course[], settings: Schedule, today: string, locks?: Slot[]): Plan {
@@ -153,7 +188,9 @@ export function plan(courses: Course[], settings: Schedule, today: string, locks
   const items = courses
     .flatMap((c) => {
       for (const l of c.logs) if (l.day >= today) used.set(l.day, (used.get(l.day) || 0) + l.minutes)
-      return c.tasks.filter((t) => t.done < t.minutes).map((t) => ({ t, c, due: deadline(c, t, today) }))
+      return c.tasks
+        .filter((t) => t.done < t.minutes && t.scheduling !== 'backlog')
+        .map((t) => ({ t, c, due: deadline(c, t, today) }))
     })
     .sort((a, b) => a.due.localeCompare(b.due))
   const lookup = new Map(items.map((x) => [x.t.id, x]))
@@ -170,7 +207,7 @@ export function plan(courses: Course[], settings: Schedule, today: string, locks
     if (!item) continue
     const n = Math.min(remaining.get(s.task)!, s.minutes)
     if (n <= 0) continue
-    if (s.day < today || s.day > item.due || n > free(s.day))
+    if (!canSchedule(item.c, item.t, s.day, today) || n > free(s.day))
       throw Error('锁定任务与可用时间或考试日期冲突，请先调整锁定项')
     add({ ...s, minutes: n, course: item.c.id, locked: true })
   }
@@ -230,11 +267,53 @@ export function validateSlots(courses: Course[], schedule: Schedule, today: stri
       typeof s.locked !== 'boolean'
     )
       throw Error('计划项无效，请重新生成')
-    if (!validDay(s.day) || s.day < today || s.day > deadline(i.c, i.t, today))
-      throw Error('请在今天到截止日之间安排任务，考试当天不排该科')
+    if (!canSchedule(i.c, i.t, s.day, today)) throw Error('请在今天到截止日之间安排任务，考试当天不排该科')
     used.set(s.day, (used.get(s.day) || 0) + s.minutes)
     assigned.set(s.task, (assigned.get(s.task) || 0) + s.minutes)
     if (used.get(s.day)! > capacity(schedule, s.day)) throw Error(s.day + ' 超出当日可用时间')
     if (assigned.get(s.task)! > i.t.minutes - i.t.done) throw Error('任务安排超出剩余用时')
   }
+}
+
+// Preview only. Reserve existing days and actual minutes first, then spread
+// pending tasks across the remaining days without replacing an existing slot.
+export function backlogPlan(courses: Course[], schedule: Schedule, today: string, course?: string) {
+  const remaining = new Map<string, number>()
+  const slots: Slot[] = [],
+    gaps: Plan['gaps'] = []
+  const use = (day: string, n: number) =>
+    remaining.set(day, (remaining.get(day) ?? capacity(schedule, day)) - n)
+  const items = courses
+    .flatMap((c) => {
+      for (const s of c.slots) use(s.day, s.minutes)
+      for (const l of c.logs) use(l.day, l.minutes)
+      if (course && c.id !== course) return []
+      return c.tasks
+        .filter((t) => t.scheduling && t.done < t.minutes && !c.slots.some((s) => s.task === t.id))
+        .map((t) => ({ t, c, last: deadline(c, t, today) }))
+    })
+    .sort((a, b) => a.last.localeCompare(b.last))
+  let pointer = 0
+  for (const { c, t, last } of items) {
+    let need = t.minutes - t.done
+    const days = Math.max(0, Math.min(366, daysTo(last, today) + 1))
+    for (let k = 0; k < days && need > 0; k++) {
+      const i = ((pointer < days ? pointer : 0) + k) % days
+      const day = dayAdd(today, i)
+      const minutes = Math.min(need, Math.max(0, remaining.get(day) ?? capacity(schedule, day)))
+      if (!minutes) continue
+      slots.push({ course: c.id, task: t.id, minutes, day, locked: false })
+      need -= minutes
+      use(day, minutes)
+    }
+    if (slots.at(-1)?.task === t.id) pointer = daysTo(slots.at(-1)!.day, today) + 1
+    if (need)
+      gaps.push({
+        task: t.id,
+        course: c.id,
+        minutes: need,
+        reason: last < today ? '已过截止日' : '可用时间不足',
+      })
+  }
+  return { slots: slots.sort((a, b) => a.day.localeCompare(b.day)), gaps }
 }

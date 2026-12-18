@@ -17,7 +17,7 @@ import {
   Workflow,
   ArrowRight,
 } from 'lucide-react'
-import { dayAdd, progress, ratio, colors, total, minutesLabel } from '../shared.ts'
+import { dayAdd, progress, ratio, colors, total, minutesLabel, trainingDay } from '../shared.ts'
 import {
   useLab,
   Modal,
@@ -360,6 +360,125 @@ export function LogForm({ x }: { x: DialogState }) {
     </Modal>
   )
 }
+export function CourseAction({ x }: { x: DialogState }) {
+  const { data, close, act, notice, go } = useLab()
+  const [typed, type] = useState(''),
+    [ack, acknowledge] = useState(false)
+  const purge = x.type === 'coursePurge'
+  const c = purge
+    ? data.trash?.find((v) => v.id === x.course)
+    : [...data.courses, ...data.archived].find((v) => v.id === x.course)
+  return (
+    <Modal title={purge ? '彻底删除课程' : '将课程移到回收站？'} close={close}>
+      {!c ? (
+        <p>此课程已变化，请关闭后重试。</p>
+      ) : (
+        <Submit
+          submit={purge ? '永久删除' : '移到回收站'}
+          danger
+          disabled={purge && (!ack || typed !== c.title || !data.local)}
+          onSave={async () => {
+            const result = await act({
+              op: purge ? 'course.purge' : 'course.delete',
+              course: c.id,
+              confirm: true,
+              title: typed,
+              acknowledge: ack ? 'purge' : undefined,
+            })
+            notice(
+              purge
+                ? result.retained
+                  ? '课程已移除，有 ' + result.retained + ' 个文件因占用或路径保护未清理。'
+                  : '已彻底删除本机课程记录。'
+                : '已移到课程回收站，可随时恢复。',
+            )
+            close()
+            go('courses')
+          }}
+        >
+          <h3>{c.title}</h3>
+          {purge ? (
+            <>
+              <p className="warning">
+                将删除本机该课程的所有路线、教学与练习记录、专属资料版本和课内图片。其他课程共用的原件不会删除。旧备份、已导出的文件和外部助手的原生会话不受影响。
+              </p>
+              <label>
+                输入完整课程名确认
+                <input required autoComplete="off" value={typed} onChange={(e) => type(e.target.value)} />
+              </label>
+              <label className="checkbox">
+                <input type="checkbox" checked={ack} onChange={(e) => acknowledge(e.target.checked)} />
+                我知道此操作无法从回收站撤销
+              </label>
+            </>
+          ) : (
+            <>
+              <p>从课程中心、今日训练和排程中移除，回收站内保留资料和全部路线。不会自动清空。</p>
+              <p>本课的外部访问授权和待批建议会立即失效。只想暂时停止学习，建议选「归档课程」。</p>
+            </>
+          )}
+        </Submit>
+      )}
+    </Modal>
+  )
+}
+export function TrainingForm({ x }: { x: DialogState }) {
+  const { data, act, close } = useLab()
+  const c = data.courses.find((v) => v.id === x.course),
+    t = c?.tasks.find((v) => v.id === x.task)
+  const [kind, pick] = useState('date')
+  if (!c || !t)
+    return (
+      <Modal title="调整训练" close={close}>
+        <p>当前任务不可用。</p>
+      </Modal>
+    )
+  const plan = trainingDay(c, t, data.today)
+  return (
+    <Modal title="调整训练日期" close={close}>
+      <Submit
+        submit="保存安排"
+        onSave={async (fd) => {
+          await act(
+            {
+              op: 'task.manage',
+              course: c.id,
+              branch: c.branch,
+              task: t.id,
+              day: kind === 'date' ? fd.get('day') : kind,
+            },
+            '训练安排已更新',
+          )
+          close()
+        }}
+      >
+        <h3>{t.title}</h3>
+        <label>
+          排程方式
+          <select aria-label="排程方式" value={kind} onChange={(e) => pick(e.target.value)}>
+            <option value="date">安排到指定日期</option>
+            <option value="today">今日训练</option>
+            <option value="auto">按剩余时间自动分配</option>
+            <option value="backlog">暂不安排</option>
+          </select>
+        </label>
+        {kind === 'date' && (
+          <label>
+            训练日
+            <input
+              type="date"
+              name="day"
+              min={data.today}
+              required
+              defaultValue={plan.day && plan.day >= data.today ? plan.day : data.today}
+            />
+          </label>
+        )}
+        <small>只调整未锁定的剩余部分。训练日不是截止日期；实际用时和成绩不会改变。</small>
+      </Submit>
+    </Modal>
+  )
+}
 export function Courses() {
   const { data, course: c, open, route, go } = useLab()
   const [filter, setFilter] = useState('全部')
@@ -392,18 +511,64 @@ export function Courses() {
             {data.archived.map((c) => (
               <div className="line row" key={c.id}>
                 <span>{c.title}</span>
-                <button
-                  className="quiet"
-                  onClick={() =>
-                    open('confirm', {
-                      title: '恢复这门课程？',
-                      message: '它会重新出现在课程中心。',
-                      a: { op: 'course.unarchive', course: c.id },
-                    })
-                  }
-                >
-                  恢复
-                </button>
+                <div className="inline">
+                  <button
+                    className="quiet"
+                    onClick={() =>
+                      open('confirm', {
+                        title: '恢复这门课程？',
+                        message: '它会重新出现在课程中心。',
+                        a: { op: 'course.unarchive', course: c.id },
+                      })
+                    }
+                  >
+                    恢复
+                  </button>
+                  <button className="quiet red" onClick={() => open('courseDelete', { course: c.id })}>
+                    <Trash2 />
+                    删除课程
+                  </button>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+        {!!data.trash?.length && (
+          <section className="panel mt">
+            <h3 className="inline">
+              <Trash2 />
+              课程回收站 <small>{data.trash.length} 门</small>
+            </h3>
+            <p>不会自动清空。恢复后需要重新授权外部助手。{!data.local && '彻底删除仅限电脑端。'}</p>
+            {data.trash.map((v) => (
+              <div className="line row wrap" key={v.id}>
+                <div>
+                  <b>{v.title}</b>
+                  <small>
+                    {when(v.at)} · 原来{v.wasArchived ? '已归档' : '在学习中'}
+                  </small>
+                </div>
+                <div className="inline">
+                  <button
+                    className="quiet"
+                    onClick={() =>
+                      open('confirm', {
+                        title: '恢复「' + v.title + '」？',
+                        message: v.wasArchived
+                          ? '将恢复到已归档列表。'
+                          : '将恢复本门课程和原有排程，请核对每日预算。',
+                        a: { op: 'course.restore', course: v.id },
+                      })
+                    }
+                  >
+                    恢复课程
+                  </button>
+                  {data.local && (
+                    <button className="quiet red" onClick={() => open('coursePurge', { course: v.id })}>
+                      彻底删除
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </section>
@@ -412,7 +577,17 @@ export function Courses() {
     )
   const n = progress(c.tasks),
     done = c.tasks.filter((t) => t.done === t.minutes).length
-  const tasks = c.tasks.filter((t) => filter === '全部' || (filter === '已完成') === (t.done === t.minutes))
+  const tasks = c.tasks.filter((t) => {
+    const { kind } = trainingDay(c, t, data.today)
+    return (
+      filter === '全部' ||
+      (filter === '今日训练' && ['today', 'overdue'].includes(kind)) ||
+      (filter === '其他日期' && kind === 'future') ||
+      (filter === '待排程' && kind === 'backlog') ||
+      (filter === '已完成' && kind === 'completed') ||
+      (filter === '未完成' && kind !== 'completed')
+    )
+  })
   return (
     <>
       <Heading
@@ -469,14 +644,26 @@ export function Courses() {
           <h2>
             训练任务 <small>{c.tasks.length}</small>
           </h2>
-          <div className="switches">
-            {['全部', '未完成', '已完成'].map((f) => (
+          <div className="switches training-filters">
+            {['全部', '今日训练', '其他日期', '待排程', '未完成', '已完成'].map((f) => (
               <button key={f} onClick={() => setFilter(f)} className={filter === f ? 'chosen' : ''}>
                 {f}
               </button>
             ))}
           </div>
         </div>
+        {filter === '待排程' && !!tasks.length && (
+          <div className="backlog-notice">
+            <div>
+              <b>为本课安排训练日</b>
+              <small>先预览，不影响其他课程。</small>
+            </div>
+            <button className="quiet" onClick={() => open('backlog', { course: c.id })}>
+              预览排程
+              <ArrowRight />
+            </button>
+          </div>
+        )}
         {tasks.length ? (
           [...new Set(tasks.map((t) => t.chapter))].map((ch) => (
             <section key={ch}>
@@ -506,20 +693,26 @@ export function Courses() {
           <ListPlus />
           批量导入
         </button>
-        <button
-          className="quiet muted"
-          onClick={() =>
-            open('confirm', {
-              title: '归档「' + c.title + '」？',
-              message: '课程将不再参与排程。资料与学习历史保留，可在课程中心恢复。',
-              a: { op: 'course.archive', course: c.id },
-              to: ['courses'],
-            })
-          }
-        >
-          <Archive />
-          归档课程
-        </button>
+        <div className="actions wrap">
+          <button
+            className="quiet muted"
+            onClick={() =>
+              open('confirm', {
+                title: '归档「' + c.title + '」？',
+                message: '课程将不再参与排程。资料与学习历史保留，可在课程中心恢复。',
+                a: { op: 'course.archive', course: c.id },
+                to: ['courses'],
+              })
+            }
+          >
+            <Archive />
+            归档课程
+          </button>
+          <button className="quiet red" onClick={() => open('courseDelete', { course: c.id })}>
+            <Trash2 />
+            删除课程
+          </button>
+        </div>
       </div>
     </>
   )
@@ -541,6 +734,7 @@ export function Lesson() {
   const logs = c.logs.filter((x) => x.task === t.id).reverse(),
     materials = c.materials.filter((m) => m.task === t.id || !m.task)
   const left = t.minutes - t.done
+  const assigned = trainingDay(c, t, data.today)
   return (
     <>
       <button className="crumb" onClick={() => go('courses', c.id)}>
@@ -578,6 +772,51 @@ export function Lesson() {
           </span>
           <span>已学习 {total(logs.map((l) => l.minutes))} 分钟</span>
           <span>{t.mastery ? '掌握程度 ' + t.mastery + '%' : '尚未自评'}</span>
+        </div>
+        <div className="training-calendar">
+          <div className="row wrap">
+            <b className="inline">
+              <CalendarDays />
+              {assigned.label}
+            </b>
+            <div className="actions">
+              {left > 0 && (
+                <button className="quiet" onClick={() => open('training', { course: c.id, task: t.id })}>
+                  调整训练日期
+                </button>
+              )}
+              {data.timer?.task !== t.id && (
+                <button
+                  className="quiet"
+                  onClick={() =>
+                    open('confirm', {
+                      title: left ? '标为已完成？' : '重新打开任务？',
+                      message: '只调整计划完成量，保留之前的学习记录、实际用时与自评。已锁定安排不会被覆盖。',
+                      a: {
+                        op: 'task.manage',
+                        course: c.id,
+                        branch: c.branch,
+                        task: t.id,
+                        status: left ? 'completed' : 'reopen',
+                      },
+                    })
+                  }
+                >
+                  {left ? '标为已完成' : '重新打开任务'}
+                </button>
+              )}
+            </div>
+          </div>
+          {assigned.slots.map((s, i) => (
+            <div className="row" key={i}>
+              <span>
+                {fmtDay(s.day, true)}
+                {s.locked ? ' · 已锁定' : ''}
+              </span>
+              <small>{s.minutes} 分钟</small>
+            </div>
+          ))}
+          {!!left && t.scheduleNote && <small>{t.scheduleNote}</small>}
         </div>
         {t.note && <div className="note">{t.note}</div>}
         {t.link && (
@@ -629,7 +868,15 @@ export function Lesson() {
             logs.map((l) => (
               <div className="lineblock" key={l.id}>
                 <small>
-                  {when(l.at)} · {l.minutes} 分钟
+                  {when(l.at)} ·{' '}
+                  {l.adjustment
+                    ? (l.adjustment.by === 'teacher' ? '老师' : '本人') +
+                      '调整计划量 ' +
+                      l.adjustment.before +
+                      ' → ' +
+                      l.adjustment.after +
+                      ' 分钟'
+                    : l.minutes + ' 分钟'}
                   {l.elapsedSeconds != null ? ' · 计时 ' + formatSeconds(l.elapsedSeconds) : ''}
                 </small>
                 <div className="pre">{l.detail || '完成 ' + l.credit + ' 分钟计划量'}</div>

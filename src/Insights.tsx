@@ -8,7 +8,16 @@ import {
   Clock3,
   BookMarked,
 } from 'lucide-react'
-import { capacity, dayAdd, deadline, minutesLabel, total, type Course, type Schedule } from '../shared.ts'
+import {
+  canSchedule,
+  capacity,
+  dayAdd,
+  deadline,
+  minutesLabel,
+  total,
+  type Course,
+  type Schedule,
+} from '../shared.ts'
 import { useLab, when, fmtDay } from './ui.tsx'
 
 function planningRisks(courses: Course[], schedule: Schedule, today: string) {
@@ -23,11 +32,12 @@ function planningRisks(courses: Course[], schedule: Schedule, today: string) {
       if (t.done >= t.minutes) continue
       const due = deadline(c, t, today)
       const planned = c.slots.filter((s) => s.task === t.id)
-      if (due < today || planned.some((s) => s.day > due)) deadlines.add(t.title)
+      if (due < today || planned.some((s) => s.day >= today && !canSchedule(c, t, s.day, today)))
+        deadlines.add(t.title)
       const gap =
         t.minutes -
         t.done -
-        total(planned.filter((s) => s.day >= today && s.day <= due).map((s) => s.minutes))
+        total(planned.filter((s) => canSchedule(c, t, s.day, today)).map((s) => s.minutes))
       if (gap > 0) {
         missing += gap
         unscheduled.push(t.title)

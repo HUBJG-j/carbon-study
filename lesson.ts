@@ -73,6 +73,7 @@ export type Kind =
   | 'note'
 export type Mode = 'lead' | 'assist' | 'self'
 export type LessonNode = {
+  workspace?: import('./ai-access.ts').WorkspaceRecord
   id: string
   session: string
   thread: string
@@ -101,6 +102,18 @@ export type LessonNode = {
   used?: string[]
   memory?: string
   note?: string
+  training?: {
+    task: string
+    title: string
+    before: number
+    after: number
+    minutes: number
+    status: string
+    reason: string
+    days: { day: string; minutes: number }[]
+    created: boolean
+    problem?: string
+  }[]
   draftVersion?: string
   returned?: string[]
   history?: boolean
@@ -139,6 +152,8 @@ export type Graph = {
 }
 export type Draft = { key: string; text: string; image?: string; version: string; at?: string }
 export type LessonView = {
+  access?: import('./ai-access.ts').Access
+  workspace?: string
   head: string
   branch: string
   nodes: LessonNode[]

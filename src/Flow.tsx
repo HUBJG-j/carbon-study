@@ -18,6 +18,7 @@ import type { Course } from '../shared.ts'
 import { kindTitles, mainThread, modeTitles, teacherTag, type Graph, type LessonNode } from '../lesson.ts'
 import { api, Heading, Modal, NoCourse, SelectCourse, useLab, when } from './ui.tsx'
 import Rich from './Markdown.tsx'
+import { ResourcePanel } from './Research.tsx'
 import './flow.css'
 
 export function photoURL(c: Course, session: string, image: string) {
@@ -51,6 +52,9 @@ function match(n: LessonNode, q: string) {
     n.ocr,
     n.anchor?.formula,
     teacherTag(n.teacher),
+    ...(n.workspace?.files.map((f) => f.name) || []),
+    ...(n.workspace?.sources.map((s) => s.label) || []),
+    ...(n.training?.map((t) => t.reason) || []),
     ...(n.refs?.map((v) => v.name) || []),
   ]
     .join(' ')
@@ -118,6 +122,12 @@ function Lane({
                     <time>{when(n.at).split(' ').at(-1)}</time>
                   </span>
                   <span className="flow-text">{preview(n.text) || '图片作答'}</span>
+                  {!!n.workspace?.files.length && (
+                    <small>已存文件 · {n.workspace.files.map((f) => f.name).join('，')}</small>
+                  )}
+                  {!!n.workspace?.sources.length && (
+                    <small>课外来源 · {n.workspace.sources.filter((s) => !s.error).length} 份可核对</small>
+                  )}
                   {!!n.returned?.length && <small>承接 {n.returned.length} 条追问结论</small>}
                   {n.next && <small>下一步 · {n.next}</small>}
                 </button>
@@ -322,6 +332,7 @@ export function FlowBoard({ course: c, locate }: { course: Course; locate?: (nod
           size="wide"
         >
           <Rich text={detail.text} />
+          {detail.workspace && <ResourcePanel course={c} record={detail.workspace} />}
           {detail.minutes != null && (
             <p className="mt">
               实际 {detail.minutes} 分钟 · 计划完成量 {detail.credit} 分钟

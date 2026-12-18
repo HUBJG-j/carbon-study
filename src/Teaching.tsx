@@ -29,6 +29,8 @@ import {
   type Item,
 } from './ui.tsx'
 import { teacherName } from './Archive.tsx'
+import { AccessPicker, ResourcePanel, lookupEvidence, jumpEvidence } from './Research.tsx'
+import { noAccess } from '../ai-access.ts'
 const Rich = lazy(() => import('./Markdown.tsx'))
 const tools = [
   { id: 'codex', label: 'Codex' },
@@ -54,6 +56,10 @@ export function Teaching({ close }: { close: () => void }) {
     [check, review] = useState<Item | null>(null)
   const [health, healthSet] = useState<Item>({})
   const [manual, setManual] = useState(false)
+  const [access, grant] = useState(noAccess)
+  useEffect(() => {
+    grant(noAccess())
+  }, [c?.id, c?.branch, agent])
   const [picked, pick] = useState<string[]>(route[0] === 'reader' ? [route[2]] : [])
   const [details, expand] = useState(false),
     { busy, run } = useBusy(),
@@ -68,6 +74,7 @@ export function Teaching({ close }: { close: () => void }) {
   const missing = !!task && !c?.tasks.some((t) => t.id === task)
   const drafts = data.proposals.filter((p) => p.branch === c?.branch)
   function toSource(message: string, marker: string) {
+    if (jumpEvidence(h.workspaces?.[message], marker)) return
     const source = h.citations[message]?.find((r) => r.cite === marker)
     if (!c || !source || !data.versions[source.version]) {
       notice('本路线找不到该版资料，请从历史存档查看')
@@ -111,7 +118,15 @@ export function Teaching({ close }: { close: () => void }) {
       picked.includes(reading.current.id)
         ? { ...reading.current }
         : undefined
-    const ctx = await api('teach/preview', { course: c.id, task, question, materials: picked, anchor })
+    const ctx = await api('teach/preview', {
+      course: c.id,
+      task,
+      question,
+      materials: picked,
+      anchor,
+      agent,
+      access,
+    })
     if (copy) {
       await navigator.clipboard.writeText(
         '请根据以下档案继续教学：\n' + JSON.stringify(ctx, null, 2) + '\n学生问题：' + question,
@@ -130,6 +145,28 @@ export function Teaching({ close }: { close: () => void }) {
       agent,
       anchor,
       newThread: fresh,
+    })
+  }
+  function research(message: string) {
+    if (!c) return
+    const work = h.workspaces?.[message],
+      prior = work?.request
+    if (!prior || !work) return
+    if (agent !== prior.agent || JSON.stringify(prior.access) !== JSON.stringify(access)) {
+      notice('访问范围已变化。请核对资料权限后重新发送问题。')
+      return
+    }
+    void run(async () => {
+      const options = { ...prior, course: c.id, branch: c.branch, head: c.head }
+      const ctx = await api('teach/preview', options)
+      await api('teach', {
+        ...options,
+        confirm: true,
+        confirmTools: true,
+        researchJob: work.job,
+        proof: ctx.proof,
+      })
+      await refresh()
     })
   }
   return (
@@ -248,12 +285,27 @@ export function Teaching({ close }: { close: () => void }) {
                   <Suspense fallback={<div className="pre">{m.text}</div>}>
                     <Rich
                       text={m.text}
-                      sources={Object.fromEntries(
-                        (h.citations[m.id] || []).map((r) => [r.cite, r.name + ' · ' + r.loc]),
-                      )}
+                      sources={{
+                        ...Object.fromEntries(
+                          (h.citations[m.id] || []).map((r) => [r.cite, r.name + ' · ' + r.loc]),
+                        ),
+                        ...lookupEvidence(h.workspaces?.[m.id]),
+                      }}
                       jump={(id) => toSource(m.id, id)}
                     />
                   </Suspense>
+                )}
+                {h.workspaces?.[m.id] && (
+                  <ResourcePanel
+                    course={c}
+                    record={h.workspaces[m.id]}
+                    busy={busy || isWorking}
+                    proceed={
+                      h.workspaces[m.id].job === recent?.id && m.agent === agent
+                        ? () => research(m.id)
+                        : undefined
+                    }
+                  />
                 )}
                 {m.role === 'assistant' && (
                   <div className="inline wrap mt8">
@@ -333,7 +385,14 @@ export function Teaching({ close }: { close: () => void }) {
             )}
             {drafts.map((p) => (
               <div className="note" key={p.id}>
-                一份待确认的{p.kind === 'update_plan' ? '排程' : p.kind === 'add_tasks' ? '练习清单' : '进度'}
+                一份待确认的
+                {p.kind === 'update_plan'
+                  ? '排程'
+                  : p.kind === 'add_tasks'
+                    ? '练习清单'
+                    : p.kind === 'manage_training'
+                      ? '任务与排程'
+                      : '进度'}
                 建议
                 <button
                   className="quiet"
@@ -351,6 +410,7 @@ export function Teaching({ close }: { close: () => void }) {
           <div className="composer">
             {details && (
               <div className="materials-select">
+                <AccessPicker course={c} value={access} apply={grant} />
                 <label className="checkbox">
                   <input type="checkbox" checked={fresh} onChange={(e) => reset(e.target.checked)} />
                   新开会话，仍使用当前课程档案
@@ -392,7 +452,7 @@ export function Teaching({ close }: { close: () => void }) {
               <div className="inline">
                 <button className="quiet" onClick={() => expand(!details)}>
                   <Paperclip />
-                  资料 {picked.length || ''}
+                  资料与权限 {picked.length || ''}
                 </button>
                 <button
                   className="icon"
@@ -462,7 +522,9 @@ export function Teaching({ close }: { close: () => void }) {
             <Modal title={'发送给 ' + name(check.agent) + '？'} close={() => review(null)}>
               <div className="fields">
                 <p>
-                  将提交当前课程档案和你选中的资料片段。助手可能使用其在线服务及已有工具权限，不自动切换到其他端。
+                  将提交本课档案和所选资料片段。
+                  {check.access?.files ? '另附共享目录和已选文件夹的文件清单。' : ''}
+                  {check.access?.network ? '联网请求需再核对网址或关键词。' : ''}不自动切换助手。
                 </p>
                 <div className="note">{check.question}</div>
                 <div className="inline wrap">

@@ -30,7 +30,7 @@ function Run([string]$Exe,[string[]]$Options){
     & $Exe @Options
     if($LASTEXITCODE -ne 0){throw ('Build failed at '+[IO.Path]::GetFileName($Exe)+' (exit '+$LASTEXITCODE+')')}
 }
-$version=(Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw|ConvertFrom-Json).version
+$version=(Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw|ConvertFrom-Json).nativeClientVersion
 [xml]$manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml') -Raw
 if($manifest.manifest.versionName -ne $version){throw 'APK and host versions do not match.'}
 $stage=Join-Path $root ('verification/app-build/android-'+[Guid]::NewGuid().ToString('N'))

@@ -30,6 +30,8 @@ import {
   total,
   minutesLabel,
   validateSlots,
+  trainingDay,
+  backlogPlan,
   type Slot,
   type Task,
   type Course,
@@ -86,8 +88,10 @@ export function MiniCalendar({ selected, select }: { selected: string; select: (
   const planned = new Set(
     data.courses.flatMap((c) => [
       ...c.slots.map((s) => s.day),
-      ...c.logs.map((l) => l.day),
-      ...c.tasks.map((t) => t.date),
+      ...c.logs.filter((l) => l.minutes > 0 || l.credit > 0).map((l) => l.day),
+      ...c.tasks
+        .filter((t) => !t.scheduling && t.done < t.minutes && !c.slots.some((s) => s.task === t.id))
+        .map((t) => t.date || data.today),
     ]),
   )
   const exams = new Set(data.courses.map((c) => c.exam))
@@ -165,22 +169,31 @@ export function Dashboard() {
   const streak = daysStreak(new Set(entries.filter((l) => l.minutes > 0).map((l) => l.day)), today)
   const learn = total(todayLogs.map((l) => l.minutes))
   const all = courses.flatMap((c) => c.tasks.map((t) => ({ c, t })))
+  const waiting = all.filter(({ c, t }) => trainingDay(c, t, today).kind === 'backlog').length
   const scheduledForToday = ({ c, t }: { c: Course; t: Task }) =>
     t.done < t.minutes &&
     (c.slots.some((s) => s.task === t.id && s.day <= today) ||
-      (!c.slots.find((s) => s.task === t.id) && (!t.date || t.date <= today)))
+      (!t.scheduling && !c.slots.find((s) => s.task === t.id) && (!t.date || t.date <= today)))
   const pendingToday = new Set(all.filter(scheduledForToday).map(({ t }) => t.id))
+  const byDay = (c: Course, t: Task, date: string) => {
+    const records = c.logs.filter((l) => l.task === t.id && l.day === date)
+    const index = records.findLastIndex((l) => l.credit < 0)
+    return records.slice(index + 1).filter((l) => l.credit > 0 || l.minutes > 0)
+  }
   const todayDone = new Set(
-    todayLogs.filter((l) => l.credit > 0 && !pendingToday.has(l.task)).map((l) => l.task),
+    all
+      .filter(({ c, t }) => !pendingToday.has(t.id) && byDay(c, t, today).some((l) => l.credit > 0))
+      .map(({ t }) => t.id),
   )
   const rows = all
     .map(({ c, t }) => {
       const assigned = c.slots.filter(
         (s) => s.task === t.id && (s.day === day || (day === today && s.day < today)),
       )
-      const studied = c.logs.filter((l) => l.task === t.id && l.day === day)
+      const studied = byDay(c, t, day)
       const unscheduled = !c.slots.some((s) => s.task === t.id)
       const fallback =
+        !t.scheduling &&
         unscheduled &&
         t.minutes > t.done &&
         (t.date ? t.date === day || (t.date < day && day === today) : day === today)
@@ -273,7 +286,10 @@ export function Dashboard() {
                 <span className="count">{rows.length}</span>
               </h2>
               {hasCourse ? (
-                <button className="primary" onClick={() => open('task', { date: day === today ? '' : day })}>
+                <button
+                  className="primary"
+                  onClick={() => open('task', { assignDay: day >= today ? day : undefined })}
+                >
                   <Plus />
                   添加任务
                 </button>
@@ -305,6 +321,18 @@ export function Dashboard() {
                 {overdue} 项训练逾期，可重新排程
                 <ArrowRight />
               </button>
+            )}
+            {day === today && waiting > 0 && (
+              <div className="backlog-notice">
+                <div>
+                  <b>{waiting} 项训练尚未指定日期</b>
+                  <small>未计入今天，按空余时间预览后再安排。</small>
+                </div>
+                <button className="quiet" onClick={() => open('backlog')}>
+                  预览排程
+                  <ArrowRight />
+                </button>
+              </div>
             )}
             {!hasCourse ? (
               <div className="welcome">
@@ -576,7 +604,7 @@ export function DraftForm({ x }: { x: DialogState }) {
       >
         <p>
           共 {slots.length} 项安排 · {minutesLabel(total(slots.map((s) => s.minutes)))}
-          。可修改日期和时长，锁定项下次重排保留。没有截止日的任务按未来两周安排。
+          。可修改日期和时长，锁定项下次重排保留。没有截止日时默认倒排两周，待排程区的任务请先指定日期或单独自动分配。
         </p>
         {data.revision !== x.revision && <div className="warning">学习进度已更新，请关闭后重新生成。</div>}
         {error && <div className="warning">{error}</div>}
@@ -656,6 +684,73 @@ export function DraftForm({ x }: { x: DialogState }) {
     </Modal>
   )
 }
+export function BacklogPreview({ x }: { x: DialogState }) {
+  const { data, act, close } = useLab()
+  const schedule = backlogPlan(data.courses, data.budget, data.today, x.course)
+  const assigned = new Set(schedule.slots.map((s) => s.task))
+  const calendar = Array.from(new Set(schedule.slots.map((s) => s.day)))
+  const tasks = new Map(data.courses.flatMap((c) => c.tasks.map((t) => [t.id, { t, c }] as const)))
+  return (
+    <Modal title="待排训练 · 排程预览" close={close} size="wide">
+      <Submit
+        submit="确认加入日历"
+        disabled={!schedule.slots.length || x.openedRevision !== data.revision}
+        onSave={async () => {
+          await act(
+            { op: 'plan.backlog', today: data.today, course: x.course, slots: schedule.slots, confirm: true },
+            '已为 ' + assigned.size + ' 项训练加入日历',
+          )
+          close()
+        }}
+      >
+        <p>
+          共 {assigned.size} 项训练，分配到 {calendar.length}{' '}
+          天。只新增这里列出的时段，已有安排、完成状态和真实用时保持不变。
+        </p>
+        {data.revision !== x.openedRevision && (
+          <p className="warning">其他页面已经更新，请关闭后重新预览。</p>
+        )}
+        {schedule.gaps.length > 0 && (
+          <div className="warning">
+            以下任务仍有未安排的部分：
+            {schedule.gaps.map((g) => (
+              <div key={g.task}>
+                {tasks.get(g.task)?.t.title} · {g.minutes} 分钟 · {g.reason}
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="backlog-days">
+          {calendar.map((day) => (
+            <section key={day}>
+              <div className="row">
+                <b>
+                  {day === data.today ? '今天 · ' : day === dayAdd(data.today, 1) ? '明天 · ' : ''}
+                  {fmtDay(day, true)}
+                </b>
+                <small>
+                  新增 {total(schedule.slots.filter((s) => s.day === day).map((s) => s.minutes))} 分钟
+                </small>
+              </div>
+              {schedule.slots
+                .filter((s) => s.day === day)
+                .map((s) => (
+                  <div key={s.task} className="line row">
+                    <div>
+                      <b>{tasks.get(s.task)?.t.title}</b>
+                      <small>{tasks.get(s.task)?.c.title}</small>
+                    </div>
+                    <span>{s.minutes} 分钟</span>
+                  </div>
+                ))}
+            </section>
+          ))}
+        </div>
+        {!calendar.length && <p>可先到「时间预算」调整可用时间，或在任务详情中单独指定日期。</p>}
+      </Submit>
+    </Modal>
+  )
+}
 export function Planner() {
   const { data, open } = useLab()
   const { today, courses, budget } = data
@@ -676,6 +771,7 @@ export function Planner() {
   const prevDay = day < today
   const matches = slots.filter((s) => s.day === day)
   const pending = items.filter((i) => i.t.minutes > i.t.done)
+  const backlog = pending.filter(({ t, c }) => trainingDay(c, t, today).kind === 'backlog')
   return (
     <>
       <Heading title="训练计划" subtitle="按考试日期倒排，每天只安排可用时间内的任务。">
@@ -695,6 +791,28 @@ export function Planner() {
         </button>
       </Heading>
       <PlanHealth />
+      {!!backlog.length && (
+        <details className="panel pending-calendar">
+          <summary>待排程 · {backlog.length} 项</summary>
+          <button className="secondary mt12" onClick={() => open('backlog')}>
+            <CalendarClock />
+            预览排程
+          </button>
+          {backlog.map(({ t, c }) => (
+            <div className="line row wrap" key={t.id}>
+              <div>
+                <b>{t.title}</b>
+                <small>
+                  {c.title} · 剩余 {t.minutes - t.done} 分钟 {t.scheduleNote || ''}
+                </small>
+              </div>
+              <button className="quiet" onClick={() => open('training', { course: c.id, task: t.id })}>
+                安排训练日
+              </button>
+            </div>
+          ))}
+        </details>
+      )}
       <div className="panel">
         <div className="row wrap">
           <div className="inline">
@@ -814,7 +932,11 @@ export function Planner() {
               <div className="line" key={l.id}>
                 <Check />
                 <span className="grow">{l.c.tasks.find((t) => t.id === l.task)?.title || '历史任务'}</span>
-                <small>已学习 {l.minutes} 分钟</small>
+                <small>
+                  {l.adjustment
+                    ? '计划量 ' + l.adjustment.before + ' → ' + l.adjustment.after + ' 分钟'
+                    : '已学习 ' + l.minutes + ' 分钟'}
+                </small>
               </div>
             ))}
           {!matches.length && !logs.some((l) => l.day === day) && (

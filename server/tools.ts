@@ -3,8 +3,18 @@ import { Readable } from 'node:stream'
 import { Lab, check, Problem, uid, txt, now, hash, type Row } from './core.ts'
 import { Library } from './library.ts'
 import { readFlow, events } from './flow.ts'
+import { changeCourse, scheduleContext, pinTrainingDays } from './scheduling.ts'
+import { taskInput, taskUpdate, scheduleSlot } from './lesson-protocol.ts'
 import { mainThread, questionBook, sessionStatus } from '../lesson.ts'
-import { layers, dayKey, validateSlots, type Course, type Memory } from '../shared.ts'
+import {
+  layers,
+  dayKey,
+  validateSlots,
+  taskStatus,
+  trainingDay,
+  type Course,
+  type Memory,
+} from '../shared.ts'
 
 const key = z.string().min(1).max(80),
   task = key.optional(),
@@ -18,6 +28,16 @@ const slot = z.object({
 })
 const common = { course: key, branch: key.optional() }
 export const specs = {
+  manage_training: {
+    help: '提交有训练日期的新任务、已有任务完成状态、重开与排程建议。仅当前路线，需本人采纳；不是对历史用时的修改。',
+    write: true,
+    schema: z.object({
+      ...common,
+      tasks: z.array(taskInput).max(16).default([]),
+      taskUpdates: z.array(taskUpdate).max(32).default([]),
+      plan: z.array(scheduleSlot).max(600).optional(),
+    }),
+  },
   get_learning_flow: {
     help: '按活动路线读取课程学习流程图，包括有证据的追问、作答与批改边；chronology 仅代表时间顺序。可限定祖先存档、场次或线程。',
     schema: z.object({
@@ -281,6 +301,7 @@ export function context(d: Lab, c: Course, task?: string, q?: string, taskOffset
     branch: c.branch,
     checkpoint: c.head,
     exam: c.exam,
+    schedule: scheduleContext(d, c),
     today: dayKey(),
     focus: task ? d.task(c, task) : null,
     taskCount: c.tasks.length,
@@ -290,6 +311,9 @@ export function context(d: Lab, c: Course, task?: string, q?: string, taskOffset
       chapter: t.chapter,
       title: t.title,
       completed: t.done,
+      status: taskStatus(t),
+      due: t.date || null,
+      training: trainingDay(c, t, dayKey()),
       estimated: t.minutes,
       mastery: t.mastery,
     })),
@@ -313,15 +337,17 @@ export function context(d: Lab, c: Course, task?: string, q?: string, taskOffset
     shown: memory.length,
   }
 }
-export function proposal(d: Lab, c: Course, kind: string, body: Row) {
+export function proposal(d: Lab, c: Course, kind: string, body: Row, referenceDay = dayKey()) {
   const id = uid()
+  const requested =
+    kind === 'add_tasks' || kind === 'manage_training' ? pinTrainingDays(body, referenceDay) : body
   d.run(
     'INSERT INTO changesets VALUES(?,?,?,?,?,?,?)',
     id,
     c.id,
     c.branch,
     kind,
-    JSON.stringify(body),
+    JSON.stringify(requested),
     now(),
     c.head,
   )
@@ -350,7 +376,27 @@ export function decide(d: Lab, a: Row) {
         c.slots = b.slots
       } else if (r.kind === 'add_tasks') {
         check(Array.isArray(b.tasks) && b.tasks.length > 0 && b.tasks.length <= 16, '没有可采纳的练习')
-        for (const input of b.tasks) d.addTask(c, input)
+        const applied = changeCourse(
+          d,
+          c,
+          { ...b, taskUpdates: b.taskUpdates || [], invalidSchedule: false },
+          '',
+          undefined,
+          true,
+        )
+        check(applied.changes.length > 0, applied.errors[0] || '没有可新增或调整的任务')
+        if (applied.errors.length)
+          d.remember(c, {
+            layer: '过程',
+            role: 'system',
+            confirmed: false,
+            text: applied.notes.join('\n'),
+            source: b.source ? [b.source] : [],
+          })
+      } else if (r.kind === 'manage_training') {
+        const applied = changeCourse(d, c, { ...b, invalidSchedule: false }, '', undefined, true)
+        check(!applied.errors.length, applied.errors[0] || '请核对训练建议')
+        check(applied.changes.length > 0, '没有可执行的变更')
       } else throw new Problem('未支持的草案')
       d.save(c, '采用教学建议', true)
     } else d.bump()
@@ -396,6 +442,10 @@ export async function invoke(d: Lab, lib: Library, g: Grant, name: Name, input: 
   }
   const work = async () => {
     switch (name) {
+      case 'manage_training': {
+        check(a.tasks.length || a.taskUpdates.length || a.plan?.length, '请指定任务或计划')
+        return proposal(d, c, name, a)
+      }
       case 'get_learning_flow': {
         if (a.checkpoint) {
           check(

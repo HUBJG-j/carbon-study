@@ -47,6 +47,8 @@ function counts(db: DatabaseSync) {
     names.push('lesson_events', 'lesson_turns', 'lesson_drafts', 'lesson_media')
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lesson_draft_history'").get())
     names.push('lesson_draft_history')
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_docs'").get())
+    names.push('work_docs')
   return Object.fromEntries(
     names.map((n) => [n, Number(db.prepare('SELECT COUNT(*) AS n FROM ' + n).get()!.n)]),
   )
@@ -64,6 +66,22 @@ export async function verifyRestore(folder: string) {
     check(db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok', '还原数据库完整性检查失败')
     check(JSON.stringify(counts(db)) === JSON.stringify(m.counts), '记忆或分支记录数量不一致')
     check(!db.prepare('SELECT 1 FROM grants LIMIT 1').get(), '恢复副本含有未清理的设备授权')
+    if (m.counts.work_docs != null) {
+      check(
+        !db.prepare("SELECT 1 FROM kv WHERE k='research-roots' OR k LIKE 'tool-grant:%' LIMIT 1").get(),
+        '恢复副本含有未清理的文件夹授权',
+      )
+      for (const doc of db
+        .prepare(
+          'SELECT w.sha,w.body,w.course,j.course AS parent FROM work_docs w LEFT JOIN jobs j ON j.id=w.job',
+        )
+        .iterate()) {
+        check(
+          doc.parent === doc.course && hash(String(doc.body)) === doc.sha,
+          '课堂工作文件哈希或所属任务校验失败',
+        )
+      }
+    }
     check(
       db
         .prepare(
@@ -196,7 +214,7 @@ export async function makeStage(d: Lab, stage: string) {
     revision = 0
   try {
     snapshot.exec(
-      "PRAGMA journal_mode=DELETE; DELETE FROM grants; DELETE FROM invocations; DELETE FROM kv WHERE k LIKE 'lesson-allow:%' OR k IN ('providers','pair','backupState','backupEnabled','lastRecovery','recoveryReport','lastDevicePair','accessVersion'); UPDATE jobs SET status='review',detail='备份时尚未完成，请核对原端；不会重派' WHERE status IN ('running','submitting'); VACUUM;",
+      "PRAGMA journal_mode=DELETE; DELETE FROM grants; DELETE FROM invocations; DELETE FROM kv WHERE k LIKE 'lesson-allow:%' OR k LIKE 'tool-grant:%' OR k IN ('research-roots','providers','pair','backupState','backupEnabled','lastRecovery','recoveryReport','lastDevicePair','accessVersion'); UPDATE jobs SET status='review',detail='备份时尚未完成，请核对原端；不会重派' WHERE status IN ('running','submitting'); VACUUM;",
     )
     // A host session can grow beyond this encrypted snapshot. Keep its receipt
     // for auditing, but never resume it (or retrieve a later reply) after restore.

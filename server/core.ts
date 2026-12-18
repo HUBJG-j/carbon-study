@@ -131,6 +131,8 @@ export const folders = [
   'indexes',
   'previews',
   'incoming',
+  'workspaces',
+  'workspaces/shared',
 ]
 export const dbName = 'carbon.sqlite'
 
@@ -145,6 +147,8 @@ const ddl = [
   'CREATE TABLE IF NOT EXISTS lesson_turns(id TEXT PRIMARY KEY, session TEXT NOT NULL, thread TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS lesson_lane ON lesson_turns(session,thread)',
   'CREATE TABLE IF NOT EXISTS lesson_media(hash TEXT PRIMARY KEY, data BLOB NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS work_docs(id TEXT PRIMARY KEY,job TEXT NOT NULL,course TEXT NOT NULL,branch TEXT NOT NULL,session TEXT NOT NULL,thread TEXT NOT NULL,name TEXT NOT NULL,sha TEXT NOT NULL,body TEXT NOT NULL,at TEXT NOT NULL,UNIQUE(job,name))',
+  'CREATE INDEX IF NOT EXISTS docs_course ON work_docs(course,job)',
   'CREATE TABLE IF NOT EXISTS lesson_drafts(branch TEXT,session TEXT,key TEXT,body TEXT NOT NULL,PRIMARY KEY(branch,session,key))',
   'CREATE TABLE IF NOT EXISTS lesson_draft_history(version TEXT PRIMARY KEY,course TEXT NOT NULL,session TEXT NOT NULL,prev TEXT,body TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS versions(id TEXT PRIMARY KEY, course TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, progress INTEGER DEFAULT 0)',
@@ -163,6 +167,7 @@ export class Lab {
   db: DatabaseSync
   cfg: Config
   cache = new Map<string, State>()
+  private legacyOwners = new Map<string, Set<string>>()
   onCommit?: (important: boolean) => void
   constructor(cfg: Config) {
     this.cfg = cfg
@@ -252,13 +257,69 @@ export class Lab {
       positions: {},
       ...JSON.parse(inflateRawSync(row.body).toString('utf-8')),
     }
+    if (value.tasks.some((t) => !t.scheduling && !t.date && t.done < t.minutes)) {
+      // Derive old AI origins from an immutable before/after pair. This is a view
+      // upgrade: never rewrite the user's checkpoints or move a manually created task.
+      const open = new Set(
+        value.tasks
+          .filter(
+            (t) =>
+              !t.scheduling && !t.date && t.done < t.minutes && !value.slots.some((s) => s.task === t.id),
+          )
+          .map((t) => t.id),
+      )
+      if (open.size) {
+        const ancestry = this.all(
+          'WITH RECURSIVE links(id,parent,label) AS (SELECT id,parent,label FROM checkpoints WHERE id=? AND course=? UNION ALL SELECT p.id,p.parent,p.label FROM checkpoints p JOIN links l ON l.parent=p.id WHERE p.course=?) SELECT id,parent,label FROM links WHERE label IN (?,?,?,?)',
+          cp,
+          course,
+          course,
+          '主讲 · 批改与下一步',
+          '主讲 · 讲解与出题',
+          '主讲 · 本轮已存档',
+          '采用教学建议',
+        )
+        for (const pair of ancestry) {
+          let introduced = this.legacyOwners.get(pair.id)
+          if (!introduced) {
+            const rows = this.get(
+              'SELECT p.body AS newer,o.body AS older FROM checkpoints p JOIN checkpoints o ON p.parent=o.id AND p.course=o.course WHERE p.id=? AND p.course=?',
+              pair.id,
+              course,
+            )
+            if (!rows) continue
+            const newer = JSON.parse(inflateRawSync(rows.newer).toString('utf8')) as State,
+              older = JSON.parse(inflateRawSync(rows.older).toString('utf8')) as State
+            const old = new Set(older.tasks.map((v) => v.id))
+            const createdByAI =
+              pair.label === '采用教学建议' || (newer.lessonTail && newer.lessonTail !== older.lessonTail)
+            introduced = new Set(
+              createdByAI ? newer.tasks.filter((v) => !old.has(v.id) && !v.scheduling).map((v) => v.id) : [],
+            )
+            if (this.legacyOwners.size > 2400) this.legacyOwners.clear()
+            this.legacyOwners.set(pair.id, introduced)
+          }
+          for (const t of value.tasks)
+            if (open.has(t.id) && introduced.has(t.id)) {
+              t.scheduling = 'backlog'
+              t.assignedBy = 'teacher'
+              t.scheduleNote =
+                pair.label === '采用教学建议'
+                  ? '旧版助手建议，尚未指定训练日'
+                  : '旧版课堂创建，尚未指定训练日'
+              open.delete(t.id)
+            }
+          if (!open.size) break
+        }
+      }
+    }
     if (this.cache.size > 30) this.cache.clear()
     this.cache.set(key, value)
     return structuredClone(value)
   }
-  course(id: string): Course {
+  course(id: string, includeTrash = false): Course {
     const c = this.get('SELECT * FROM courses WHERE id=?', txt(id, 64, true))
-    check(c, '课程不存在', 404)
+    check(c && (includeTrash || c.archived !== 2), '课程不存在或已移到回收站', 404)
     const branches = this.all<Branch>(
       'SELECT id,label,head,fork FROM branches WHERE course=? ORDER BY rowid',
       id,
@@ -453,6 +514,9 @@ export class Lab {
     const minutes = int(input.minutes ?? old?.minutes ?? 30, 1, 60000)
     check(!old || old.done <= minutes, '预计用时不得少于已完成量')
     const task: Task = {
+      ...(old?.scheduling
+        ? { scheduling: old.scheduling, assignedBy: old.assignedBy, scheduleNote: old.scheduleNote }
+        : {}),
       id: old?.id || uid(),
       title: txt(input.title ?? old?.title, 140, true),
       minutes,
@@ -510,6 +574,7 @@ export class Lab {
       credit,
       detail,
       mastery: t.mastery,
+      ...(lesson ? { adjustment: { before: t.done - credit, after: t.done, by: 'teacher' as const } } : {}),
       elapsedSeconds: a.timerId && from ? elapsedSeconds(from) : undefined,
     })
     let left = credit
@@ -590,17 +655,24 @@ export class Lab {
           )
         for (const c of courses) {
           c.slots = slots.filter((s) => s.course === c.id)
+          for (const t of c.tasks)
+            if (t.scheduling) {
+              const scheduled = c.slots.filter((s) => s.task === t.id)
+              t.scheduling = scheduled.length ? 'calendar' : 'backlog'
+              t.scheduleNote = ''
+            }
           this.save(c, '应用复习计划', true)
         }
         return {}
       }
-      const c = this.course(a.course)
+      const c = this.course(a.course, op === 'course.restore')
       if (a.branch) check(c.branch === a.branch, '学习分支已切换，请刷新', 409)
       if (op.startsWith('timer.')) return this.updateTimer(c, a)
       const timer = this.timer()
       if (
         timer?.course === c.id &&
-        (['course.archive', 'switch', 'fork'].includes(op) || (op === 'task.remove' && a.task === timer.task))
+        (['course.archive', 'course.delete', 'switch', 'fork'].includes(op) ||
+          (op === 'task.remove' && a.task === timer.task))
       )
         throw new Problem('这门课有未结束的计时，请先保存或取消这次学习')
       let label = '',
@@ -631,6 +703,54 @@ export class Lab {
           c.color = color(a.color)
           label = '修改课程'
           break
+        case 'course.delete': {
+          check(a.confirm === true, '请确认删除课程')
+          check(
+            !this.get("SELECT 1 FROM jobs WHERE course=? AND status IN ('running','submitting')", c.id),
+            '仍有教学正在进行，请等本轮结束。',
+            409,
+          )
+          const row = this.get('SELECT archived FROM courses WHERE id=?', c.id)!
+          this.set('deleted:' + c.id, { at: now(), wasArchived: row.archived === 1 })
+          this.run('UPDATE courses SET archived=2 WHERE id=?', c.id)
+          this.run('DELETE FROM invocations WHERE client IN (SELECT id FROM grants WHERE course=?)', c.id)
+          this.run('DELETE FROM grants WHERE course=?', c.id)
+          this.run('DELETE FROM changesets WHERE course=?', c.id)
+          for (const b of c.branches)
+            this.run(
+              'DELETE FROM kv WHERE k LIKE ? OR k LIKE ?',
+              'lesson-allow:' + b.id + ':%',
+              'tool-grant:' + b.id + ':%',
+            )
+          // Removing a course also ends other classrooms' live grants to it.
+          // Restoration must not silently authorize use of its material again.
+          for (const { k, v } of this.all(
+            "SELECT k,v FROM kv WHERE k LIKE 'tool-grant:%' AND instr(v,?)>0",
+            c.id,
+          )) {
+            const grant = JSON.parse(v)
+            if (!grant.courses?.includes(c.id)) continue
+            grant.courses = grant.courses.filter((id: string) => id !== c.id)
+            if (grant.branches) delete grant.branches[c.id]
+            this.set(k, grant)
+          }
+          this.set('accessVersion', uid())
+          this.bump(true)
+          return {}
+        }
+        case 'course.restore': {
+          const prior = this.kv<Row | null>('deleted:' + c.id, null)
+          check(
+            a.confirm === true &&
+              prior &&
+              this.get('SELECT archived FROM courses WHERE id=?', c.id)?.archived === 2,
+            '请在回收站确认恢复课程',
+          )
+          this.run('UPDATE courses SET archived=? WHERE id=?', prior.wasArchived ? 1 : 0, c.id)
+          this.run('DELETE FROM kv WHERE k=?', 'deleted:' + c.id)
+          this.bump(true)
+          return {}
+        }
         case 'course.archive':
         case 'course.unarchive': {
           check(a.confirm === true, '请先确认')
@@ -854,6 +974,10 @@ export class Lab {
         id,
         title: this.course(id).title,
       })),
+      trash: this.all('SELECT id FROM courses WHERE archived=2').map(({ id }) => {
+        const info = this.kv<Row>('deleted:' + id, {})
+        return { id, title: this.course(id, true).title, at: info.at, wasArchived: !!info.wasArchived }
+      }),
       proposals: this.all('SELECT id,course,branch,kind,at,body,head FROM changesets ORDER BY rowid DESC')
         .filter((p) => courses.some((c) => c.id === p.course && c.branch === p.branch))
         .map((p): Row => ({ ...p, body: JSON.parse(p.body) })),

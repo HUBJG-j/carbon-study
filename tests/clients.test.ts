@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createApp } from '../server/app.ts'
 import { base, hash } from '../server/core.ts'
-import { androidPackage, appLinks, clientVersion } from '../server/clients.ts'
+import { androidPackage, appLinks, clientVersion, platformVersion } from '../server/clients.ts'
 
 test('install links are per-host and never include credentials, API paths, or a pairing value', () => {
   const safe = 'https://desk-one.example.ts.net:8443'
@@ -34,7 +34,8 @@ test('install links are per-host and never include credentials, API paths, or a 
 })
 test('release metadata, manifest version, public files and native application policies agree', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, clientVersion)
+  assert.equal(pkg.nativeClientVersion, clientVersion)
+  assert.equal(pkg.version, platformVersion)
   const native = fs.readFileSync(path.join(base, 'clients/android/AndroidManifest.xml'), 'utf8')
   assert(native.includes('android:versionName="' + clientVersion + '"'))
   assert(

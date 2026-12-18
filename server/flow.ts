@@ -146,6 +146,14 @@ function previousLearning(d: Lab, c: Course) {
     const id = 'memory:' + m.id
     const parent = m.source.map((s) => linked.get(s) || linked.get('memory:' + s)).find(Boolean)
     const chat = m.layer === '原始' && (!!m.agent || m.role === 'assistant')
+    const resource =
+      chat && m.role === 'assistant'
+        ? d.kv<(import('../ai-access.ts').WorkspaceRecord & { request?: unknown }) | null>(
+            'assist-resources:' + m.id,
+            null,
+          )
+        : null
+    if (resource) delete resource.request
     const node: LessonNode = {
       ...base,
       id,
@@ -157,6 +165,7 @@ function previousLearning(d: Lab, c: Course) {
       task: m.task,
       at: m.at,
       memory: m.id,
+      workspace: resource || undefined,
       sources: m.source,
       status: m.confirmed ? 'confirmed' : 'inferred',
       refs: d.kv('citations:' + m.id, []),
@@ -230,6 +239,9 @@ export function readFlow(d: Lab, c: Course, a: Row) {
           n.exercise?.concepts.join(' '),
           n.grade?.cause,
           n.grade?.expected,
+          ...(n.workspace?.files.map((f) => f.name) || []),
+          ...(n.workspace?.sources.map((s) => s.label) || []),
+          ...(n.training?.map((t) => t.reason) || []),
           n.next,
         ]
           .join(' ')
@@ -237,7 +249,27 @@ export function readFlow(d: Lab, c: Course, a: Row) {
           .includes(a.query.toLowerCase())),
   )
   const start = a.offset || 0
-  const nodes = chosen.slice(start, start + a.limit)
+  // A course token is not a standing grant to read local or cross-course
+  // excerpts. Keep the citation trail and artifact hashes, not tool payloads.
+  const nodes = chosen.slice(start, start + a.limit).map((n) => {
+    const w = n.workspace
+    if (!w) return n
+    return {
+      ...n,
+      workspace: {
+        ref: w.ref,
+        job: w.job,
+        files: w.files,
+        sources: w.sources.map(({ cite, label, at, sha256, error }) => ({
+          cite,
+          label: error ? '未取得' : label,
+          at,
+          sha256,
+          error,
+        })),
+      },
+    }
+  })
   const included = new Set(nodes.map((n) => n.id))
   const sessionIds = new Set(nodes.map((n) => n.session))
   return {

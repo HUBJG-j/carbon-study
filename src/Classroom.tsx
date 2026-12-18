@@ -48,6 +48,8 @@ import Picture, { type PictureTarget, type Region } from './Picture.tsx'
 import { FlowBoard, photoURL } from './Flow.tsx'
 import Rich from './Markdown.tsx'
 import './classroom.css'
+import { AccessPicker } from './Research.tsx'
+import { noAccess, hasAccess } from '../ai-access.ts'
 
 const settings = (teacher?: Teacher) => ({
   agent: teacher?.agent || '',
@@ -182,7 +184,9 @@ function Consent({ course, teacher }: { course: Course; teacher: string }) {
           可读取「{course.title}
           」当前路线的资料和记录，安排章节与任务、调整未锁定计划、讲题、批改、记笔记和更新进度。追问沿用同一老师，另开对话。切换到新服务需重新确认。
         </p>
-        <small>不会删除原件或操作其他课程。离开后不再派新任务；已发送的回合可能仍会完成。</small>
+        <small>
+          可安排今天或其他日期的训练，标记完成、部分完成或重新打开。额外资料按下方选项开放，不能删除原件或改动其他课程。
+        </small>
       </div>
     </div>
   )
@@ -201,6 +205,7 @@ function Intro({
   started: (session: string, job?: string) => void
 }) {
   const { lead, notice, reading, refresh, data } = useLab()
+  const [access, grant] = useState(() => ({ ...noAccess(), files: true, network: true }))
   const [v, set] = useState(settings()),
     [task, pick] = useState(c.tasks.find((t) => t.id === link.task)?.id || '')
   const [goal, edit] = useState(''),
@@ -219,6 +224,7 @@ function Intro({
         ...base,
         ...v,
         op: 'open',
+        access,
         confirm: true,
         task,
         head: c.head,
@@ -327,6 +333,7 @@ function Intro({
               <TeacherPicker options={options} value={v} set={set} />
             </div>
             <Consent course={c} teacher={options.find((p) => p.id === v.agent)?.label || ''} />
+            <AccessPicker course={c} value={access} apply={grant} />
             <div className="row wrap">
               <small>开课才会向所选助手发送内容。</small>
               <button className="primary" disabled={working || !canSelect(options, v)} onClick={start}>
@@ -500,6 +507,7 @@ function Documents({
 }
 
 type Dialog =
+  | 'research'
   | 'teacher'
   | 'progress'
   | 'end'
@@ -522,7 +530,7 @@ type ActiveProps = {
   offline: boolean
 }
 function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveProps) {
-  const { lead, notice, refresh } = useLab()
+  const { lead, notice, refresh, data } = useLab()
   const { nodes, session } = view
   const teacher = selectedTeacher(nodes)!
   const state = sessionStatus(nodes)
@@ -534,6 +542,7 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
     [reference, peek] = useState<Cite>(),
     [source, useSource] = useState<Cite>()
   const [configuration, set] = useState(settings(teacher))
+  const [access, grant] = useState(view.access || noAccess())
   const [versions, setVersions] = useState<Draft[]>([])
   const [summary, describe] = useState(''),
     [resolved, resolve] = useState(false)
@@ -581,6 +590,28 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
     void refresh()
     await reload()
   }
+  const research = (thread: string, job: string) =>
+    run(async () => {
+      if (offline || running(thread) || !enabled) return
+      track('')
+      const latest = nodes.findLast((n) => n.thread === thread)
+      if (!latest || latest.job !== job) {
+        notice('对话已更新，请从最新的请求继续。')
+        return
+      }
+      await api('classroom/action', {
+        ...scope,
+        op: 'send',
+        thread,
+        last: latest.id,
+        teacher: stamp,
+        researchJob: job,
+        confirmTools: true,
+        newThread: fresh,
+      })
+      await sync()
+      if (fresh) reset(false)
+    })
   async function change(op: string, fields: Item = {}) {
     const result = await api('classroom/action', { ...scope, op, last: last.id, ...fields })
     close()
@@ -728,6 +759,7 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
   })
   function pickTeacher() {
     set(settings(teacher))
+    grant(view.access || noAccess())
     open('teacher')
     void choices.reload()
   }
@@ -786,6 +818,7 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
     </div>
   ) : null
   const props = (thread: string): StreamProps => ({
+    today: data.today,
     sending: posting.includes(thread),
     pausedForAside: thread === mainThread && !!anchor,
     course: c,
@@ -799,6 +832,7 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
     picture: crop,
     choose: jump,
     post: (keys, text) => void deliver(thread, keys, text),
+    research: (job) => void research(thread, job),
     focus,
     peek: openSource,
     checkJob,
@@ -840,6 +874,20 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
           <ChevronDown />
         </button>
         <div className="lecture-nav">
+          {enabled && (
+            <button
+              className="quiet research-toggle"
+              aria-label="资料权限与工作区"
+              title="资料权限与工作区"
+              onClick={() => {
+                grant(view.access || noAccess())
+                open('research')
+              }}
+            >
+              <BookOpen />
+              <span>{view.access && hasAccess(view.access) ? '权限已开' : '资料权限'}</span>
+            </button>
+          )}
           <button className="quiet" aria-label="课程资料" title="课程资料" onClick={() => openSource()}>
             <FileText />
             <span>资料</span>
@@ -949,10 +997,43 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
           save={savePicture}
         />
       )}
+      {dialog === 'research' && (
+        <Modal title="资料权限与工作区" close={close} size="wide">
+          <div className="fields">
+            <AccessPicker course={c} value={access} apply={grant} />
+            <div className="research-location">
+              <b>主课存档位置</b>
+              <code>{view.workspace}</code>
+              <small>
+                每轮一个目录：INDEX.json 记录结构，sources.json 记录出处，outputs/
+                放生成文件。旁支使用自己的线程编号。SQLite 是正式存档，文件可在原消息下载。
+              </small>
+            </div>
+            <p>更改访问范围后，下一轮不沿用原生会话。已交给老师的内容不能撤回。</p>
+            <button
+              className="primary"
+              disabled={busy || view.jobs.some((j) => ['running', 'submitting'].includes(j.status))}
+              onClick={() => run(() => change('access', { access, confirm: true }))}
+            >
+              <Check />
+              保存本节权限
+            </button>
+          </div>
+        </Modal>
+      )}
       {dialog === 'teacher' && (
         <Modal title="调整主讲配置" close={close} size="wide">
           <div className="fields">
-            <TeacherPicker options={choices.options} value={configuration} set={set} />
+            <TeacherPicker
+              options={choices.options}
+              value={configuration}
+              set={(v) => {
+                if (v.agent !== configuration.agent)
+                  grant(v.agent === teacher.agent ? view.access || noAccess() : noAccess())
+                set(v)
+              }}
+            />
+            <AccessPicker course={c} value={access} apply={grant} />
             <p>下一轮生效，所有追问跟随主讲。不会改变已发送任务或历史记录。</p>
             {!authorized && (
               <Consent
@@ -963,7 +1044,7 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
             <button
               className="primary"
               disabled={busy || !canSelect(choices.options, configuration)}
-              onClick={() => run(() => change('teacher', { ...configuration, confirm: true }))}
+              onClick={() => run(() => change('teacher', { ...configuration, access, confirm: true }))}
             >
               <Check />
               {authorized ? '应用到下一轮' : '授权并切换'}
@@ -1042,6 +1123,15 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
                 <button onClick={pickTeacher}>
                   <Settings2 />
                   主讲老师与模型
+                </button>
+                <button
+                  onClick={() => {
+                    grant(view.access || noAccess())
+                    open('research')
+                  }}
+                >
+                  <BookOpen />
+                  资料权限与工作区
                 </button>
                 <button
                   onClick={() => {

@@ -7,6 +7,18 @@ import { photo, readPhoto } from './photos.ts'
 import { lessonPrompt, shortNode } from './lesson-protocol.ts'
 import { finishLesson } from './grading.ts'
 import {
+  accessKey,
+  authorize,
+  granted,
+  manifest,
+  permissions,
+  resourceMeta,
+  runRequests,
+  scopeStamp,
+  workspaceRef,
+} from './resources.ts'
+import type { Evidence, WorkspaceRecord } from '../ai-access.ts'
+import {
   mainThread,
   selectedTeacher,
   questionBook,
@@ -186,6 +198,12 @@ export class Classroom {
     return {
       head: c.head,
       branch: c.branch,
+      ...(session
+        ? {
+            access: permissions(granted(d, c, session, selectedTeacher(nodes)!.agent)),
+            workspace: 'workspaces/' + workspaceRef(c.id, c.branch, session, 'main'),
+          }
+        : {}),
       nodes,
       sessions: session ? [] : sessions(c, all),
       session,
@@ -276,6 +294,7 @@ export class Classroom {
           task = txt(a.task, 64)
         if (task) d.task(c, task)
         auth(d, c, session, chosen!.agent, a.confirm)
+        d.set(accessKey(c.branch, session, chosen!.agent), authorize(d, c, a.access))
         append(d, c, {
           kind: 'open',
           id: session,
@@ -346,9 +365,34 @@ export class Classroom {
         return { session, thread, head: d.save(c, '主讲 · 本人核对旁支结论', true) }
       }
       check(a.last === lane(nodes, mainThread).at(-1)?.id, '课堂已更新，请重新核对', 409)
+      if (a.op === 'access') {
+        check(
+          status === 'live' && a.confirm === true && allow(d, c, session).includes(teacher.agent),
+          '请先授权当前课堂',
+        )
+        const permit = authorize(d, c, a.access)
+        d.set(accessKey(c.branch, session, teacher.agent), permit)
+        append(d, c, {
+          ...common,
+          kind: 'adjust',
+          text:
+            '资料权限已更新 · 本地' +
+            (permit.files ? '已开' : '已关') +
+            ' · 联网' +
+            (permit.network ? '已开' : '已关') +
+            ' · 其他课程 ' +
+            permit.courses.length +
+            ' 门',
+        })
+        return { session, head: d.save(c, '主讲 · 资料权限', true) }
+      }
       if (a.op === 'teacher') {
         check(status === 'live', '请先继续课堂')
         auth(d, c, session, chosen!.agent, a.confirm)
+        if (a.access != null) {
+          check(a.confirm === true, '请确认切换后的资料权限')
+          d.set(accessKey(c.branch, session, chosen!.agent), authorize(d, c, a.access))
+        }
         append(d, c, {
           ...common,
           kind: 'teacher',
@@ -371,7 +415,10 @@ export class Classroom {
           kind: ending ? 'end' : 'pause',
           text: ending ? '本次课堂已结束' : '已暂停 · 等你回来',
         })
-        if (ending) d.set(rights(c.branch, session), [])
+        if (ending) {
+          d.set(rights(c.branch, session), [])
+          d.run('DELETE FROM kv WHERE k LIKE ?', 'tool-grant:' + c.branch + ':' + session + ':%')
+        }
       } else throw new Problem('不支持的课堂操作')
       return {
         session,
@@ -383,7 +430,19 @@ export class Classroom {
       }
     })
   }
+  pendingResearch = new Set<string>()
   async send(a: Row) {
+    const job = txt(a.researchJob, 64)
+    if (!job) return this.sendTurn(a)
+    check(!this.pendingResearch.has(job), '正在读取这批资料，不会重复发送', 409)
+    this.pendingResearch.add(job)
+    try {
+      return await this.sendTurn(a)
+    } finally {
+      this.pendingResearch.delete(job)
+    }
+  }
+  private async sendTurn(a: Row) {
     const d = this.d,
       initial = current(d, a)
     checkActive(d, initial, a)
@@ -429,6 +488,58 @@ export class Classroom {
       }
     }
     const automatic = a.automatic === true
+    const permit = granted(d, c, session, agent)
+    const researchJob = txt(a.researchJob, 64)
+    let external: Evidence[] = [],
+      depth = 0,
+      carry: string[] = [],
+      originalQuestion = ''
+    if (researchJob) {
+      const parent = d.kv<Row>('turn:' + researchJob, {})
+      const record = d.kv<WorkspaceRecord | null>('tool-record:' + researchJob, null)
+      const prior = d.get(
+        'SELECT id,question FROM jobs WHERE id=? AND branch=? AND agent=? AND status=?',
+        researchJob,
+        c.branch,
+        agent,
+        'completed',
+      )
+      check(
+        prior &&
+          record?.requests?.length &&
+          last.job === researchJob &&
+          parent.lesson?.thread === thread &&
+          parent.lesson?.session === session,
+        '只能继续本段对话最新的资料请求',
+        409,
+      )
+      check(
+        !automatic &&
+          !answers.length &&
+          !a.image &&
+          !question &&
+          a.confirmTools === true &&
+          parent.workspace?.depth < 2,
+        '请核对具体访问请求。不会自动发送新网址或读取新资料',
+        403,
+      )
+      check(
+        !d.kv('detached-turn:' + researchJob, false) && parent.workspace.stamp === scopeStamp(permit),
+        '访问授权已变化，请重新提问',
+        409,
+      )
+      depth = parent.workspace.depth + 1
+      originalQuestion = parent.workspace.originalQuestion || prior.question
+      carry = parent.lesson.carry?.length
+        ? parent.lesson.carry
+        : parent.lesson.posted.filter((k: string) => nodes.some((n) => n.id === k && n.kind === 'answer'))
+      const newEvidence = await runRequests(d, c, permit, record.requests, session, thread)
+      const previous: Evidence[] = parent.workspace.sources || []
+      external = [
+        ...previous,
+        ...newEvidence.map((s, i) => ({ ...s, cite: 'S' + (previous.length + i + 1) })),
+      ]
+    }
     const pending = book.filter((v) => !v.grade)
     if (automatic)
       check(
@@ -444,7 +555,9 @@ export class Classroom {
       )
     const promptText = automatic
       ? '继续当前教学单元。'
-      : question || (!answers.length && a.image ? '请解释这张图片。' : '')
+      : researchJob
+        ? '已核对资料请求，请按本次工具返回的结果继续解答。'
+        : question || (!answers.length && a.image ? '请解释这张图片。' : '')
     check(promptText || answers.length, '请填写课堂消息')
     check(!answers.length || (!question && !a.image), '请单独提交作答')
     const images = [...answers.map((v) => v.image), txt(a.image, 64) || undefined].filter(Boolean) as string[]
@@ -507,7 +620,14 @@ export class Classroom {
       ? []
       : archive.filter((n) => n.kind === 'conclusion' && actualSources.has('lesson:' + n.id)).map((n) => n.id)
     const records = turns.slice(-14).map(shortNode)
+    const id = uid()
+    const workspace = manifest(d, c, session, thread, id, permit, agent, external, refs, task)
     const request = {
+      workspace,
+      originalQuestion: originalQuestion || undefined,
+      submittedForGrading: carry.length
+        ? turns.filter((n) => carry.includes(n.id)).map(shortNode)
+        : undefined,
       goal,
       thread,
       anchor: root.anchor,
@@ -530,12 +650,16 @@ export class Classroom {
       automatic,
       picture: image ? (teacher.vision ? '本轮附原图' : { mode: 'OCR，未提供原图', text: ocr }) : undefined,
     }
-    const prompt = lessonPrompt(info, refs, request, side),
-      id = uid()
+    const prompt = lessonPrompt(info, refs, request, side)
     const receipt = d.tx(() => {
       const fresh = current(d, a)
       checkActive(d, fresh, a)
       const course = fresh.c
+      check(
+        scopeStamp(granted(d, course, session, agent)) === scopeStamp(permit),
+        '额外资料权限已变更，本轮未发送',
+        409,
+      )
       check(taskBasis(course) === taskBasis(c), '任务或资料已改变，请核对后再发送', 409)
       if (provider)
         check(
@@ -556,8 +680,10 @@ export class Classroom {
         lastConfig &&
         ((lastConfig.model && !teacher.model) || (lastConfig.effort && !teacher.effort))
       )
-      const same = !a.newThread && !switchedToDefault && previous?.agent === agent
-      const parent = (!a.newThread && !provider && previous?.jobId) || null
+      const sameAccess =
+        !previous || (d.kv<Row>('turn:' + previous.id, {}).workspace?.stamp || '') === scopeStamp(permit)
+      const same = !a.newThread && sameAccess && !switchedToDefault && previous?.agent === agent
+      const parent = (!a.newThread && sameAccess && !provider && previous?.jobId) || null
       const message = answers.length
         ? '提交 ' + answers.map((v) => v.question.exercise!.no).join('、') + ' 的作答'
         : promptText
@@ -597,7 +723,7 @@ export class Classroom {
         )
       }
       if (!answers.length) {
-        if (!automatic) clear('message:' + thread, a.version)
+        if (!automatic && !researchJob) clear('message:' + thread, a.version)
         posted.push(
           append(d, course, {
             ...common,
@@ -605,11 +731,11 @@ export class Classroom {
             text: message,
             parent: last.id,
             ...picture,
-            status: automatic ? 'automatic' : 'submitted',
+            status: researchJob ? 'research' : automatic ? 'automatic' : 'submitted',
           }),
         )
       }
-      if (!side && !automatic)
+      if (!side && !automatic && !researchJob)
         d.remember(course, {
           task,
           layer: '原始',
@@ -622,17 +748,23 @@ export class Classroom {
           source: posted.map((n) => 'lesson:' + n.id),
         })
       d.set('turn:' + id, {
+        workspace: {
+          ...resourceMeta(workspace, permit, depth),
+          originalQuestion: originalQuestion || undefined,
+        },
         basis: course.head,
         basisHash: taskBasis(course),
+        scheduleDay: info.schedule.today,
         sentMemory: info.memory.map((m) => m.id),
         pinned: info.priorityMemory,
         lesson: {
           session,
           thread,
           teacher,
+          carry,
           image,
           posted: posted.map((n) => n.id),
-          remaining: automatic ? last.advance! - 1 : 2,
+          remaining: researchJob ? 0 : automatic ? last.advance! - 1 : 2,
         },
         refs: refs.map((r, i) => ({
           cite: 'M' + (i + 1),

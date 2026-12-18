@@ -297,8 +297,8 @@ test('REST all file boundaries, source locators, original range reads, manual co
   })
   assert.equal(denied.statusCode, 400)
 })
-test('a real stdio MCP client discovers all learning tools, reads the flow and reads back its own append via REST', async (t) => {
-  const { url, c, grant, tool } = await setup(t)
+test('a real stdio MCP client discovers learning tools, reads the flow, and roundtrips memory and a dated training proposal through REST', async (t) => {
+  const { url, c, grant, tool, d, post, task } = await setup(t)
   const value = await grant()
   const wire = new StdioClientTransport({
     command: process.execPath,
@@ -323,6 +323,30 @@ test('a real stdio MCP client discovers all learning tools, reads the flow and r
     assert(!write.isError, JSON.stringify(write.content))
     const r = await tool('search_memory', { query: '曲线' }, value)
     assert.equal(r.json()[0].text, '接续测试曲线')
+    const requestId = uid()
+    const change = {
+      tasks: [{ key: 'review', title: '次日练习', day: 'tomorrow', minutes: 25 }],
+      taskUpdates: [{ task, status: 'in_progress', percent: 50, reason: '已核实一半' }],
+    }
+    const train = await client.callTool({
+      name: 'manage_training',
+      arguments: { course: c.id, requestId, ...change },
+    })
+    assert(!train.isError, JSON.stringify(train.content))
+    const same = await tool('manage_training', change, value, requestId)
+    assert.equal(same.statusCode, 200, same.body)
+    const { id, pending } = same.json()
+    assert(pending && JSON.stringify(train.content).includes(id))
+    assert.equal(d.snapshot().proposals.length, 1)
+    assert.equal(d.course(c.id).tasks.length, 1)
+    assert.equal(d.course(c.id).tasks[0].done, 0)
+    const accepted = await post('action', { op: 'proposal', id, revision: d.rev(), accept: true })
+    assert.equal(accepted.statusCode, 200, accepted.body)
+    const ctx = (await tool('get_learning_context', {}, value)).json()
+    assert.equal(ctx.tasks[0].completed, 30)
+    assert.equal(ctx.tasks[1].training.day, ctx.schedule.tomorrow)
+    assert.equal(ctx.schedule.assignments[0].minutes, 25)
+    assert.equal(ctx.recentStudy.at(-1).minutes, 0)
   } finally {
     await client.close()
   }

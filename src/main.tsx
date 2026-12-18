@@ -19,7 +19,7 @@ import {
   BookOpen,
   MessagesSquare,
 } from 'lucide-react'
-import { sizeLabel } from '../shared.ts'
+import { sizeLabel, dayAdd } from '../shared.ts'
 import {
   Space,
   useLab,
@@ -35,8 +35,8 @@ import {
   type UI,
   type RoomLink,
 } from './ui.tsx'
-import { Dashboard, BudgetForm, DraftForm, Planner, Stats } from './Dashboard.tsx'
-import { Courses, CourseForm, TaskForm, Lesson, LogForm } from './Courses.tsx'
+import { Dashboard, BudgetForm, DraftForm, Planner, Stats, BacklogPreview } from './Dashboard.tsx'
+import { Courses, CourseForm, TaskForm, Lesson, LogForm, TrainingForm, CourseAction } from './Courses.tsx'
 import { LibraryPage, MaterialForm, UploadForm, CorrectForm, Reader, BookmarkForm } from './Materials.tsx'
 import { ArchivePage, ArchiveForm } from './Archive.tsx'
 import { Settings, SetupForm } from './Settings.tsx'
@@ -220,6 +220,19 @@ function Proposal({ p }: { p: Item }) {
   if (!c) return null
   const change = c.head !== p.head,
     pro = p.body
+  const when = (day: string) =>
+    day === data.today
+      ? '今天 · ' + day
+      : day === dayAdd(data.today, 1)
+        ? '明天 · ' + day
+        : new Map([
+            ['today', '今日训练'],
+            ['tomorrow', '明天'],
+            ['auto', '按预算排程'],
+            ['backlog', '待排程'],
+          ]).get(day) || day
+  const title = (id: string) =>
+    c.tasks.find((t) => t.id === id)?.title || pro.tasks?.find((t: Item) => t.key === id)?.title || id
   return (
     <Modal title="核对助手建议" close={close}>
       <Submit
@@ -249,18 +262,55 @@ function Proposal({ p }: { p: Item }) {
             分钟 {pro.mastery != null ? '，掌握 ' + pro.mastery + '%' : ''}
             <p>{pro.detail}</p>
           </div>
-        ) : p.kind === 'add_tasks' ? (
+        ) : p.kind === 'add_tasks' || p.kind === 'manage_training' ? (
           <>
-            <p>以下练习只会追加到当前课程。确认后可在「训练计划」中重新倒排，不改动已有安排。</p>
+            <p>
+              以下调整只应用到本课程。未指定日期时按可用预算排程，不覆盖锁定安排。调整进度不会增加实际学习时间。
+            </p>
             <div className="boxlist">
-              {pro.tasks.map((t: Item, i: number) => (
+              {(pro.tasks || []).map((t: Item, i: number) => (
                 <div className="lineblock" key={i}>
                   <div className="row">
                     <b>{t.title}</b>
                     <small>{t.minutes} 分钟</small>
                   </div>
-                  <small>{t.chapter}</small>
+                  <small>
+                    {t.chapter ? t.chapter + ' · ' : ''}
+                    {pro.plan?.some((s: Item) => t.key && s.task === t.key)
+                      ? '按下方时段安排'
+                      : when(t.day || 'auto')}
+                    {t.due ? ' · 截止 ' + t.due : ''}
+                  </small>
                   {t.note && <p>{t.note}</p>}
+                </div>
+              ))}
+              {(pro.taskUpdates || []).map((u: Item, i: number) => (
+                <div key={'update' + i} className="lineblock">
+                  <b>{title(u.task)}</b>
+                  <div>
+                    {
+                      (
+                        {
+                          completed: '已完成',
+                          done: '已完成',
+                          pending: '待完成',
+                          in_progress: '进行中',
+                          reopen: '重新打开',
+                        } as Item
+                      )[u.status]
+                    }{' '}
+                    {u.done != null ? u.done + ' 分钟' : ''} {u.percent != null ? u.percent + '%' : ''}{' '}
+                    {u.day ? when(u.day) : ''}
+                  </div>
+                  <small>{u.reason}</small>
+                </div>
+              ))}
+              {(pro.plan || []).map((s: Item, i: number) => (
+                <div key={'slot' + i} className="row">
+                  <span>{title(s.task)}</span>
+                  <small>
+                    {when(s.day)} · {s.minutes} 分钟
+                  </small>
                 </div>
               ))}
             </div>
@@ -292,6 +342,13 @@ function Proposal({ p }: { p: Item }) {
 }
 function Dialogs({ x }: { x: DialogState }) {
   switch (x.type) {
+    case 'backlog':
+      return <BacklogPreview x={x} />
+    case 'training':
+      return <TrainingForm x={x} />
+    case 'courseDelete':
+    case 'coursePurge':
+      return <CourseAction x={x} />
     case 'course':
       return <CourseForm x={x} />
     case 'task':

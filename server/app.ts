@@ -33,7 +33,10 @@ import { saveRouteCopies, exportRoute, teachingNotes } from './export.ts'
 import { earlyDigest } from './bootstrap.ts'
 import { courseGuard, graph, events } from './flow.ts'
 import { photo, uploadPhoto, confirmPhotoText } from './photos.ts'
-import { appLinks, clientVersion, mountClients } from './clients.ts'
+import { appLinks, platformVersion, mountClients } from './clients.ts'
+import { studentTask, addBacklog } from './scheduling.ts'
+import { purgeCourse } from './trash.ts'
+import { rootList, configureRoot, visibleDoc, workspacePath, writeMirror } from './resources.ts'
 
 const arg = (a: any) => a as Row
 const zipJSON = promisify(gzip)
@@ -280,7 +283,7 @@ export async function createApp(cfg: Config) {
     return buf
   })
   const android = mountClients(app, cfg, () => tail)
-  app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: clientVersion }))
+  app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: platformVersion }))
   app.post('/api/local-stop', async (r) => {
     owner(r)
     check(halt && r.headers['x-cml-stop'] === halt, '未授权的停止操作', 403)
@@ -387,7 +390,27 @@ export async function createApp(cfg: Config) {
   app.post('/api/action', async (r) => {
     const a = arg(r.body)
     try {
-      const result = a.op === 'proposal' ? decide(d, a) : d.edit(a)
+      if (a.op === 'course.purge') {
+        owner(r)
+        check(!bk.busy, '正在备份或恢复，稍后再彻底删除课程', 409)
+      }
+      if (['course.delete', 'course.purge', 'course.archive'].includes(a.op)) {
+        for (const job of teach.classroom.pendingResearch) {
+          const own = d.get('SELECT course FROM jobs WHERE id=?', job)?.course
+          const others = d.kv<Row>('turn:' + job, {}).workspace?.allowed?.courses || []
+          check(own !== a.course && !others.includes(a.course), '正在查阅这门课的资料，请待本次读取结束', 409)
+        }
+      }
+      const result =
+        a.op === 'course.purge'
+          ? purgeCourse(d, a)
+          : a.op === 'plan.backlog'
+            ? addBacklog(d, a)
+            : a.op === 'proposal'
+              ? decide(d, a)
+              : a.op === 'task.manage'
+                ? studentTask(d, a)
+                : d.edit(a)
       return a.withState === true ? { ...result, state: state(r) } : result
     } catch (e) {
       if (e instanceof Error && !('code' in e)) throw fail(e)
@@ -407,7 +430,15 @@ export async function createApp(cfg: Config) {
         .map((m) => [m.id, d.kv('citations:' + m.id, [])])
         .filter(([, v]) => v.length),
     )
-    return { memories, citations, checkpoints: visible(d, c), branch: c.branch, head: c.head }
+    const workspaces = Object.fromEntries(
+      memories
+        .filter((m) => m.layer === '原始' && m.role === 'assistant')
+        .flatMap((m) => {
+          const item = d.kv<Row | null>('assist-resources:' + m.id, null)
+          return item ? [[m.id, item]] : []
+        }),
+    )
+    return { memories, citations, workspaces, checkpoints: visible(d, c), branch: c.branch, head: c.head }
   })
   app.get('/api/checkpoint/:course/:id', async (r) => {
     const { course, id } = arg(r.params)
@@ -555,12 +586,68 @@ export async function createApp(cfg: Config) {
     return res.sendFile(path.basename(file), path.dirname(file), { cacheControl: false, acceptRanges: true })
   })
   app.get('/api/classroom/options', async () => teach.classroom.options())
+  app.get('/api/research', async (r) => rootList(d, local(r)))
+  app.post('/api/settings/research', async (r) => {
+    owner(r)
+    return configureRoot(d, arg(r.body))
+  })
+  app.get('/api/file/:course/output/:id', async (r, res) => {
+    const p = arg(r.params)
+    const c = courseGuard(d, { course: p.course, branch: arg(r.query).branch })
+    const doc = visibleDoc(d, c, txt(p.id, 64, true))
+    check(hash(doc.body) === doc.sha, '工作文件完整性校验失败')
+    res
+      .type('application/octet-stream')
+      .header(
+        'Content-Disposition',
+        "attachment; filename*=UTF-8''" + encodeURIComponent(doc.name).replaceAll("'", '%27'),
+      )
+    return res.send(Buffer.from(doc.body, 'utf8'))
+  })
+  app.post('/api/research/location', async (r) => {
+    owner(r)
+    const a = arg(r.body),
+      c = courseGuard(d, a),
+      job = txt(a.job, 64, true)
+    const turn = d.kv<Row>('turn:' + job, {})
+    check(
+      turn.workspace &&
+        d.get('SELECT 1 FROM jobs WHERE id=? AND course=? AND status=?', job, c.id, 'completed'),
+      '未找到课堂工作区',
+      404,
+    )
+    check(
+      turn.lesson ? events(d, c).some((n) => n.workspace?.job === job) : c.entries.includes(turn.answerId),
+      '该工作区不在当前路线',
+      403,
+    )
+    check(
+      turn.workspace.allowed.files && d.kv<Row>('tool-record:' + job, {}).mirrored,
+      '本轮未选择本地文件，未生成目录',
+    )
+    try {
+      writeMirror(d, job)
+    } catch {
+      throw new Problem('不能写入工作区副本，请检查路径或从课堂下载文件')
+    }
+    return { directory: workspacePath(d, turn.workspace.ref, job) }
+  })
   app.post('/api/classroom/view', async (r) => {
     const a = arg(r.body)
     const view = teach.classroom.view(a)
     if (view.session && a.since === view.head) {
       const { head, branch, session, drafts, jobs, authorized } = view
-      return { unchanged: true, head, branch, session, drafts, jobs, authorized }
+      return {
+        unchanged: true,
+        head,
+        branch,
+        session,
+        drafts,
+        jobs,
+        authorized,
+        access: view.access,
+        workspace: view.workspace,
+      }
     }
     return view
   })
@@ -592,7 +679,7 @@ export async function createApp(cfg: Config) {
   app.post('/api/teach/preview', async (r) => {
     const a = arg(r.body),
       c = d.course(a.course)
-    return teach.prepare(c, a.task, txt(a.question, 12000, true), a.materials || [], a.anchor)
+    return teach.prepare(c, a.task, txt(a.question, 12000, true), a.materials || [], a.anchor, a)
   })
   app.get('/api/teach/health', async () => teach.health())
   app.post('/api/teach/manual', async (r) => teach.manual(arg(r.body)))
@@ -621,6 +708,7 @@ export async function createApp(cfg: Config) {
         Date.now(),
       ),
       providers: d.kv<Row[]>('providers', []),
+      research: rootList(d, true),
       tailURL: tail,
       android,
       installQR: appLinks(tail)

@@ -9,54 +9,11 @@ import {
   type LessonNode,
   type Metric,
 } from '../lesson.ts'
-import { dayKey, validateSlots, type Course } from '../shared.ts'
+import type { Course } from '../shared.ts'
 import type { Turn } from './teaching.ts'
-
+import { changeCourse, pinTrainingDays } from './scheduling.ts'
+import { granted, saveResources } from './resources.ts'
 type Lesson = ReturnType<typeof parseLesson>
-function changeCourse(d: Lab, c: Course, out: Lesson, focus: string, lecture: string, canCredit: boolean) {
-  const notes: string[] = []
-  const newIds = new Map<string, string>()
-  for (const task of out.tasks) {
-    if (c.tasks.some((t) => t.chapter === task.chapter && t.title === task.title)) continue
-    const added = d.addTask(c, task)
-    newIds.set(added.title, added.id)
-    notes.push('新增任务：' + [task.chapter, task.title].filter(Boolean).join(' / '))
-  }
-  const resolve = (id?: string) => (id ? c.tasks.find((t) => t.id === id)?.id || newIds.get(id) || '' : '')
-  const task = resolve(out.focus) || focus || [...newIds.values()][0] || ''
-  if (out.progress) {
-    const p = out.progress
-    const t = c.tasks.find((t) => t.id === (p.task ? resolve(p.task) : task))
-    const protectedMinutes = c.slots
-      .filter((s) => s.task === t?.id && s.locked)
-      .reduce((sum, s) => sum + s.minutes, 0)
-    if (canCredit && t && p.credit <= t.minutes - t.done - protectedMinutes && d.timer()?.task !== t.id) {
-      d.progress(c, { task: t.id, minutes: 0, credit: p.credit, detail: p.detail }, lecture)
-      notes.push('计划完成量 +' + p.credit + ' 分钟 · ' + t.title + '：' + p.detail + '（未推算实际时长）')
-    } else notes.push('未增加完成量：请先核对待答题、计时、锁定安排或剩余任务量。')
-  }
-  if (out.plan) {
-    try {
-      const today = dayKey(),
-        all = d.courses().map((v) => (v.id === c.id ? c : v))
-      const other = all.filter((v) => v.id !== c.id).flatMap((v) => v.slots.filter((s) => s.day >= today))
-      const locked = c.slots.filter((s) => s.locked && s.day >= today)
-      const next = out.plan.map((p) => ({
-        day: p.day,
-        course: c.id,
-        task: resolve(p.task),
-        minutes: p.minutes,
-        locked: false,
-      }))
-      validateSlots(all, d.budget(), today, [...other, ...locked, ...next])
-      c.slots = [...c.slots.filter((s) => s.day < today), ...locked, ...next]
-      notes.push('已调整本课 ' + next.length + ' 个时段，保留锁定安排。')
-    } catch {
-      notes.push('排程未修改：任务、可用时间或考试日期有冲突。')
-    }
-  }
-  return { task, notes }
-}
 function validatedMetrics(nodes: LessonNode[], out: Lesson, graded: string[]) {
   const result: Metric[] = []
   for (const m of out.metrics) {
@@ -97,7 +54,9 @@ export function finishLesson(d: Lab, c: Course, j: Turn, meta: Row, raw: string,
     active = d.get('SELECT branch,archived FROM courses WHERE id=?', c.id)
   const allowed =
     authorized && sessionStatus(nodes) === 'live' && active?.branch === c.branch && !active.archived
-  const normal = allowed && taskBasis(c) === meta.basisHash
+  const workspace = saveResources(d, c, j.id, meta, out, granted(d, c, session, teacher.agent), allowed)
+  const waiting = out.requests.length > 0 || out.invalidTools
+  const normal = allowed && taskBasis(c) === meta.basisHash && !waiting
   const parent = input.at(-1)!.id,
     id = uid()
   const refs = meta.refs || []
@@ -105,6 +64,7 @@ export function finishLesson(d: Lab, c: Course, j: Turn, meta: Row, raw: string,
   const common = { session, thread, teacher, job: j.id, task: c.tasks.find((t) => t.id === j.task)?.id || '' }
   const message = {
     ...common,
+    workspace,
     id,
     kind: 'lecture' as const,
     parent,
@@ -134,7 +94,9 @@ export function finishLesson(d: Lab, c: Course, j: Turn, meta: Row, raw: string,
     if (refs.length) d.set('citations:' + m.id, refs)
     return m
   }
-  if (side) {
+  if (waiting) {
+    append(d, c, { ...message, status: 'research', next: '核对本轮资料请求后继续。' })
+  } else if (side) {
     append(d, c, message)
     if (out.conclusion) {
       const { blocker, resolved, next } = out.conclusion
@@ -162,7 +124,10 @@ export function finishLesson(d: Lab, c: Course, j: Turn, meta: Row, raw: string,
     const pending = book.filter((q) => !q.grade)
     const adjustments: string[] = []
     const results: string[] = []
-    for (const n of input) {
+    const carried = meta.lesson.carry?.length
+      ? parts.filter((n) => n.kind === 'answer' && meta.lesson.carry.includes(n.id))
+      : input
+    for (const n of carried) {
       if (n.kind !== 'answer') continue
       const q = book.find((v) => v.question.id === n.question && v.answer?.id === n.id && !v.grade)
       if (!q) continue
@@ -202,16 +167,26 @@ export function finishLesson(d: Lab, c: Course, j: Turn, meta: Row, raw: string,
       out,
       earned,
     )
-    if (!normal && (out.tasks.length || out.plan || out.progress))
+    if (!normal && (out.tasks.length || out.plan || out.progress || out.taskUpdates.length))
       adjustments.push('记录已存档。因课堂暂停、切换或课程内容改变，未自动调整任务和计划。')
     if (out.malformed) adjustments.push('有题目的格式不完整，未列入作答区。请老师重新出题。')
+    let training: LessonNode['training']
     if (normal) {
-      const changes = changeCourse(d, c, out, common.task, id, clear)
+      const changes = changeCourse(
+        d,
+        c,
+        pinTrainingDays(out, meta.scheduleDay),
+        common.task,
+        id,
+        clear && !out.malformed,
+      )
+      training = changes.changes
       common.task = changes.task
       adjustments.push(...changes.notes)
     }
     if (!clear && out.questions.length) adjustments.push('上一组尚未全部批改，暂不发新题。')
-    if (adjustments.length) append(d, c, { ...common, kind: 'adjust', parent, text: adjustments.join('\n') })
+    if (adjustments.length)
+      append(d, c, { ...common, kind: 'adjust', parent, training, text: adjustments.join('\n') })
     const advance = normal && clear && !out.questions.length && out.advance && remaining > 0 ? remaining : 0
     const visible = remember('原始', out.answer, id)
     append(d, c, { ...message, task: common.task, metrics, advance, memory: visible.id, note: out.note })

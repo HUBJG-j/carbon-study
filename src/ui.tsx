@@ -22,6 +22,7 @@ import {
   dayAdd,
   progress,
   ratio,
+  trainingDay,
   type Schedule,
   type Course,
   type Task,
@@ -43,6 +44,7 @@ export type Data = {
   revision: number
   free: number
   archived: { id: string; title: string }[]
+  trash?: { id: string; title: string; at: string; wasArchived: boolean }[]
   jobs: Item[]
   local: boolean
   accessVersion: string
@@ -52,6 +54,7 @@ export type Data = {
   engines: Item
 }
 export type Hist = {
+  workspaces?: Record<string, import('../ai-access.ts').WorkspaceRecord & { request?: Item }>
   memories: Memory[]
   checkpoints: Checkpoint[]
   citations: Record<string, Item[]>
@@ -141,7 +144,7 @@ export const countdown = (exam: string, today: string) => {
   const n = daysTo(exam, today)
   return n < 0 ? '考试已过' : n === 0 ? '今天考试' : n + ' 天'
 }
-export function useHistory(c?: Course) {
+export function useHistory(c?: Course): Hist {
   const { notice } = useLab()
   const [value, set] = useState<Hist>({ memories: [], checkpoints: [], citations: {} })
   useEffect(() => {
@@ -441,6 +444,7 @@ export function TaskRow({
   const done = completed ?? t.done === t.minutes
   const n = amount ?? (done ? t.minutes : t.minutes - t.done)
   const late = !done && ((t.date && t.date < data.today) || (day && day < data.today))
+  const scheduled = trainingDay(c, t, data.today)
   return (
     <div className={'taskline ' + (done ? 'done' : '')}>
       <button
@@ -461,6 +465,12 @@ export function TaskRow({
           <div className="inline">
             <Tag c={c} />
             {t.chapter && <span className="chapter">{t.chapter}</span>}
+            {!day && !done && (
+              <span className={'training-stamp stamp-' + scheduled.kind}>
+                {scheduled.label}
+                {scheduled.slots.length > 1 ? ' 等 ' + scheduled.slots.length + ' 个时段' : ''}
+              </span>
+            )}
             {late && <span className="late">逾期</span>}
           </div>
         </div>

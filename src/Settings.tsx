@@ -28,6 +28,7 @@ import {
 } from './ui.tsx'
 import { sizeLabel } from '../shared.ts'
 import { Connection } from './Connection.tsx'
+import { ResearchSettings } from './Research.tsx'
 const commandLabels: Item = { backup: '立即备份', verify: '校验并演练', restore: '隔离恢复' }
 export function Settings() {
   const { data, open, notice, refresh } = useLab()
@@ -101,7 +102,7 @@ export function Settings() {
   const bk = data.backup
   return (
     <>
-      <Heading title="设置" subtitle="Carbon Model Lab 2.1.0 · 本机数据与连接" />
+      <Heading title="设置" subtitle="Carbon Model Lab 2.2.0 · 本机数据与连接" />
       <div className="settingsgrid">
         <section className="panel">
           <h2 className="sectionheading">
@@ -428,6 +429,15 @@ export function Settings() {
             </button>
           </div>
         </section>
+        {settings.research && (
+          <ResearchSettings
+            resources={settings.research}
+            reload={async () => {
+              await refresh()
+              await load()
+            }}
+          />
+        )}
         <section className="panel spanall">
           <div className="row wrap">
             <h2 className="sectionheading">

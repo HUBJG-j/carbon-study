@@ -36,8 +36,11 @@ import { Widgets } from './LessonWidgets.tsx'
 import { photoURL } from './Flow.tsx'
 import { PickPicture, pastePhoto, type PictureTarget } from './Picture.tsx'
 import Rich from './Markdown.tsx'
+import { ResourcePanel, lookupEvidence, jumpEvidence } from './Research.tsx'
+import { dayAdd } from '../shared.ts'
 
 export type StreamProps = {
+  today: string
   course: Course
   view: LessonView
   teacher: Teacher
@@ -51,6 +54,7 @@ export type StreamProps = {
   picture: (t: PictureTarget) => void
   choose: (thread: string, focus?: string) => void
   post: (keys: string[], text?: string) => void
+  research: (job: string) => void
   focus?: { id: string; nonce: number }
   peek: (r: Cite) => void
   checkJob: (id: string) => void
@@ -368,6 +372,7 @@ function Article({
   const grades = n.kind === 'grade' ? list.filter((v) => v.kind === 'grade' && v.job === n.job) : []
   const refs = n.refs || []
   const jump = (id: string) => {
+    if (jumpEvidence(n.workspace, id)) return
     const r = refs.find((v) => v.cite === id)
     if (r) p.peek(r)
   }
@@ -377,9 +382,11 @@ function Article({
       : n.kind === 'answer'
         ? '我的作答 · ' + question?.question.exercise?.no + ' · 第 ' + n.attempt + ' 次'
         : n.kind === 'prompt'
-          ? n.status === 'automatic'
-            ? '自动推进'
-            : '我'
+          ? n.status === 'research'
+            ? '工具回执'
+            : n.status === 'automatic'
+              ? '自动推进'
+              : '我'
           : n.kind === 'grade'
             ? '第 ' + question?.question.exercise?.no + ' 题反馈'
             : kindTitles[n.kind]
@@ -394,9 +401,46 @@ function Article({
           </small>
         </div>
       ) : !askable ? (
-        <div className="class-note">
-          <span>{n.text}</span>
-        </div>
+        n.training?.length ? (
+          <div className="training-events">
+            {n.training.map((t) => (
+              <div key={t.task}>
+                <div className="row wrap">
+                  <b>
+                    {t.created ? '新增训练' : '任务调整'} · {t.title}
+                  </b>
+                  <small>
+                    {t.status === 'completed' ? '已完成' : t.status === 'in_progress' ? '进行中' : '待完成'} ·{' '}
+                    {t.after}/{t.minutes} 分钟
+                  </small>
+                </div>
+                <div className="training-chips">
+                  {t.days.map((s, i) => (
+                    <span key={i} className={s.day === p.today ? 'current' : ''}>
+                      {s.day === p.today ? '今日训练 · ' : s.day === dayAdd(p.today, 1) ? '明日训练 · ' : ''}
+                      {s.day} · {s.minutes} 分钟
+                    </span>
+                  ))}
+                  {!t.days.length && t.status !== 'completed' && <span>待排程</span>}
+                </div>
+                {t.reason && <small>{t.reason}</small>}
+                {t.problem && <small className="red">{t.problem}</small>}
+              </div>
+            ))}
+            {n.text
+              .split('\n')
+              .filter((l) => l.startsWith('未') || l.startsWith('部分'))
+              .map((l, i) => (
+                <small key={i} className="red">
+                  {l}
+                </small>
+              ))}
+          </div>
+        ) : (
+          <div className="class-note">
+            <span>{n.text}</span>
+          </div>
+        )
       ) : (
         <>
           <div className="message-label">
@@ -417,7 +461,10 @@ function Article({
                 ) : (
                   <RichText
                     text={n.text}
-                    sources={Object.fromEntries(refs.map((r) => [r.cite, r.name + ' · ' + r.loc]))}
+                    sources={{
+                      ...Object.fromEntries(refs.map((r) => [r.cite, r.name + ' · ' + r.loc])),
+                      ...lookupEvidence(n.workspace),
+                    }}
                     jump={jump}
                   />
                 )}
@@ -435,6 +482,14 @@ function Article({
                   </figure>
                 )}
                 <Widgets node={n} />
+                <ResourcePanel
+                  course={p.course}
+                  record={n.workspace}
+                  busy={p.busy}
+                  proceed={
+                    p.enabled && n.id === list.at(-1)?.id && n.job ? () => p.research(n.job!) : undefined
+                  }
+                />
                 {n.note && (
                   <details className="lesson-notes">
                     <summary>随堂笔记 · 已存入知识记忆</summary>

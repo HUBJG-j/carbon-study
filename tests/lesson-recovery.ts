@@ -12,6 +12,7 @@ import { graph } from '../server/flow.ts'
 import { verifyRestore } from '../server/backup.ts'
 import { photo, uploadPhoto } from '../server/photos.ts'
 import { report } from '../lesson.ts'
+import { visibleDoc, writeMirror } from '../server/resources.ts'
 const cfg = config()
 assert(
   process.env.CML_TRIAL_RESTORE === 'confirm' &&
@@ -38,6 +39,19 @@ const { app, d, bk, teach, lib } = await createApp({
 await app.ready()
 try {
   mockHost(teach, true)
+  const respond = teach.mesh.call.bind(teach.mesh)
+  teach.mesh.call = async (method, args) => {
+    const r = await respond(method, args)
+    if (method === 'ask_codex' && r.reply) {
+      const reply = JSON.parse(r.reply)
+      if (reply.grades?.length) {
+        reply.outputs = [{ name: '复习记录.md', content: '试验用课堂笔记：按明日安排继续。' }]
+        reply.tasks = [{ title: '次日复测', minutes: 10, day: 'tomorrow' }]
+        return { ...r, reply: JSON.stringify(reply) }
+      }
+    }
+    return r
+  }
   const course = d.edit({
     op: 'course.create',
     revision: d.rev(),
@@ -64,6 +78,7 @@ try {
       agent: 'codex',
       model: 'class-math',
       confirm: true,
+      access: { files: true, network: true },
       goal: '检查课堂流程',
       head: c().head,
     })) as Row
@@ -129,10 +144,34 @@ try {
       assert.equal(restored.kv('lesson-allow:' + branch + ':' + session, null), null)
       assert.equal(grade.earned, snapshot === initial ? 0 : 7)
       if (snapshot === latest) {
+        const recordNode = flow.nodes.find((n) => n.workspace?.files.length)
+        assert(recordNode?.workspace?.files[0])
+        const file = recordNode.workspace.files[0]
+        const doc = visibleDoc(restored, record, file.id)
+        assert.equal(hash(doc.body), file.sha256)
+        writeMirror(restored, recordNode.workspace.job)
+        assert.equal(
+          hash(
+            fs.readFileSync(
+              restored.where(
+                'workspaces',
+                recordNode.workspace.ref,
+                recordNode.workspace.job,
+                'outputs',
+                file.name,
+              ),
+            ),
+          ),
+          file.sha256,
+        )
+        assert.equal(reportBeforeOpening.counts.work_docs, 1)
+        assert(!restored.get("SELECT 1 FROM kv WHERE k LIKE 'tool-grant:%' OR k='research-roots'"))
+        assert(record.slots.some((s) => record.tasks.find((t) => t.id === s.task)?.title === '次日复测'))
         assert.deepEqual(flow, original)
         assert.equal(record.branches.length, 2)
         restored.edit({ op: 'switch', course, revision: restored.rev(), target: child })
         const past = graph(restored, restored.course(course))
+        assert.throws(() => visibleDoc(restored, restored.course(course), file.id), /当前学习路线/)
         assert.equal(report(past.nodes).graded, 0)
         assert(!past.nodes.some((n) => n.kind === 'grade'))
         assert.equal(restored.get('SELECT count(*) n FROM lesson_drafts WHERE branch=?', child)?.n, 1)

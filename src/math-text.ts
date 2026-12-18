@@ -17,7 +17,7 @@ export function mathText(text: string, labels?: Record<string, string>) {
       },
     )
     if (labels)
-      value = value.replace(/\[(M\d{1,2})\](?!\()/g, (tag, id) =>
+      value = value.replace(/\[([MS]\d{1,2})\](?!\()/g, (tag, id) =>
         labels[id] ? tag + '(#cml-ref-' + id + ')' : tag,
       )
     return value

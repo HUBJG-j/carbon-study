@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ResourcePanel } from './Research.tsx'
 import {
   Pencil,
   Plus,
@@ -247,6 +248,7 @@ export function ArchivePage() {
                       )}
                     </div>
                     <div className="pre mt12">{m.text}</div>
+                    {h.workspaces?.[m.id] && <ResourcePanel course={c} record={h.workspaces[m.id]} />}
                     {lesson && (
                       <button
                         className="textbtn mt8"

@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { check, hash, runtime, type Config } from './core.ts'
 
 export const clientVersion = '2.1.0'
+export const platformVersion = '2.2.0'
 export type Release = { version: string; code: number; size: number; sha256: string; certificate: string }
 export function androidPackage(directory: string) {
   try {
