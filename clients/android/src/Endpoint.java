@@ -25,6 +25,13 @@ final class Endpoint {
             return new URI("https", null, host.toLowerCase(Locale.ROOT), port == 443 ? -1 : port, "/", null, null);
         } catch (Exception ignored) { return null; }
     }
+    static boolean login(String raw) {
+        try{
+            URI u=new URI(raw);
+            return "https".equals(u.getScheme()) && "login.tailscale.com".equals(u.getRawAuthority())
+                && u.getRawFragment()==null && u.getRawPath().startsWith("/") && raw.length()<4097;
+        }catch(Exception ignored){return false;}
+    }
     static boolean same(URI home, String url) {
         if (home == null || url == null || url.indexOf('\\') >= 0) return false;
         try {

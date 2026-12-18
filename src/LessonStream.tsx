@@ -19,6 +19,8 @@ import {
 } from 'lucide-react'
 import {
   mainThread,
+  pageList,
+  photoFields,
   kindTitles,
   teacherTag,
   questionBook,
@@ -33,7 +35,7 @@ import type { Course } from '../shared.ts'
 import type { DraftBank } from './lesson-drafts.ts'
 import { when } from './ui.tsx'
 import { Widgets } from './LessonWidgets.tsx'
-import { photoURL } from './Flow.tsx'
+import { PageGallery, PageTray } from './PhotoPages.tsx'
 import { PickPicture, pastePhoto, type PictureTarget } from './Picture.tsx'
 import Rich from './Markdown.tsx'
 import { ResourcePanel, lookupEvidence, jumpEvidence } from './Research.tsx'
@@ -110,19 +112,17 @@ function selectionIn(root: HTMLElement) {
 }
 function Attachment({ p, draftKey }: { p: StreamProps; draftKey: string }) {
   const draft = p.drafts.get(draftKey)
-  return draft.image ? (
-    <div className="attached-preview">
-      <img src={photoURL(p.course, p.view.session, draft.image)} alt="已附图片" />
-      <small>{p.teacher.vision ? '发送原图' : '仅发送本地 OCR'}</small>
-      <button
-        className="icon"
-        aria-label="移除图片"
-        onClick={() => p.drafts.change(draftKey, { image: undefined })}
-      >
-        <X />
-      </button>
-    </div>
-  ) : null
+  const ids = pageList(draft)
+  return (
+    <PageTray
+      ids={ids}
+      course={p.course}
+      session={p.view.session}
+      disabled={!p.enabled || p.sending}
+      change={(next) => p.drafts.change(draftKey, photoFields(next))}
+      replace={(file, i) => p.picture({ key: draftKey, file, replace: i, original: ids[i] })}
+    />
+  )
 }
 function Question({ p, n, book }: { p: StreamProps; n: LessonNode; book: ReturnType<typeof questionBook> }) {
   const entry = book.find((v) => v.question.id === n.id)!
@@ -275,18 +275,37 @@ function Question({ p, n, book }: { p: StreamProps; n: LessonNode; book: ReturnT
           </div>
         ) : (
           <div className="row wrap">
-            <small>
-              已作答 {entry.answers.length} 次 ·{' '}
-              {entry.grade
-                ? entry.grade.grade!.score + ' / ' + q.points + ' 分'
-                : p.busy
-                  ? '等待批改'
-                  : '尚未收到有效评分'}
-            </small>
+            <div>
+              {entry.answer?.image && (
+                <PageGallery
+                  course={p.course}
+                  session={p.view.session}
+                  ids={pageList(entry.answer)}
+                  caption="已交作答"
+                />
+              )}
+              <small>
+                已作答 {entry.answers.length} 次 ·{' '}
+                {entry.grade
+                  ? entry.grade.grade!.score + ' / ' + q.points + ' 分'
+                  : p.busy
+                    ? '等待批改'
+                    : '尚未收到有效评分'}
+              </small>
+            </div>
             {p.enabled && (
-              <button className="quiet" disabled={p.busy} onClick={() => again(true)}>
+              <button
+                className="quiet"
+                disabled={p.busy}
+                onClick={() => {
+                  if (!entry.grade && entry.answer && !draft.text && !draft.image) {
+                    p.drafts.change(key, { text: entry.answer.text, ...photoFields(pageList(entry.answer)) })
+                  }
+                  again(true)
+                }}
+              >
                 <Redo2 />
-                重做
+                {entry.grade ? '重做' : '核对并重交'}
               </button>
             )}
           </div>
@@ -470,7 +489,7 @@ function Article({
                 )}
                 {n.image && (
                   <figure className="lesson-photo">
-                    <img src={photoURL(p.course, p.view.session, n.image)} alt="本轮附图" loading="lazy" />
+                    <PageGallery course={p.course} session={p.view.session} ids={pageList(n)} />
                     {n.imageMode === 'ocr' ? (
                       <details>
                         <summary>只发送了本机 OCR，未发送原图</summary>
@@ -523,6 +542,7 @@ function Article({
                   框选截图
                 </button>
                 <PickPicture label="上传截图追问" attach={(file) => p.picture({ node: n.id, file })} />
+                <PickPicture camera label="拍照另开追问" attach={(file) => p.picture({ node: n.id, file })} />
               </>
             )}
             {n.kind === 'lecture' && (
@@ -573,7 +593,7 @@ function Composer({ p, side }: { p: StreamProps; side: boolean }) {
     draft = p.drafts.get(key)
   const lane = p.view.nodes.filter((n) => n.thread === p.thread)
   const firstImage = side && lane.length === 1 && lane[0].image
-  function attach(file: File) {
+  function attach(file: File, chooseDestination = false) {
     if (side) {
       p.picture({ file, key })
       return
@@ -590,18 +610,17 @@ function Composer({ p, side }: { p: StreamProps; side: boolean }) {
       )
     })
     const node = visible?.dataset.event || p.view.nodes.findLast((n) => n.thread === mainThread)?.id
-    if (node) p.picture({ file, node })
+    if (chooseDestination) p.picture({ file, key, allowBranch: node })
+    else if (node) p.picture({ file, node })
   }
-  const suitable = !!(draft.text.trim() || draft.image) && !p.busy && p.enabled
+  const suitable = !!(draft.text.trim() || draft.image || firstImage) && !p.busy && p.enabled
   const send = () => {
     if (suitable) p.post([key])
   }
   return (
     <div className="class-compose">
       {firstImage && !draft.image && (
-        <small className="picture-mode">
-          {p.teacher.vision ? '本轮将发送选区原图' : '本轮只发送选区的识别文字'}
-        </small>
+        <small className="picture-mode">本轮将发送选区原图。还可拍照补充。</small>
       )}
       {p.source && !side && (
         <div className="source-pin">
@@ -615,7 +634,8 @@ function Composer({ p, side }: { p: StreamProps; side: boolean }) {
       )}
       <Attachment p={p} draftKey={key} />
       <div className="class-write">
-        <PickPicture attach={attach} label={side ? '追问附图' : '上传截图另开追问'} />
+        <PickPicture camera attach={(file) => attach(file, true)} label={side ? '追问拍照' : '主课拍照'} />
+        <PickPicture attach={(file) => attach(file, true)} label={side ? '追问附图' : '主课附图'} />
         <textarea
           rows={1}
           maxLength={16000}
@@ -666,7 +686,11 @@ function Composer({ p, side }: { p: StreamProps; side: boolean }) {
           <button
             className="textbtn"
             disabled={
-              p.busy || !!draft.text || !!draft.image || questionBook(p.view.nodes).some((q) => !q.grade)
+              p.busy ||
+              !!draft.text ||
+              !!draft.image ||
+              questionBook(p.view.nodes).some((q) => !q.grade) ||
+              p.sending
             }
             onClick={() => p.post([], '请继续下一步教学。')}
           >

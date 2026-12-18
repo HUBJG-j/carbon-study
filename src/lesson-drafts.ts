@@ -25,6 +25,7 @@ export function useDrafts(course: string, branch: string, session: string, remot
       question: kind === 'answer' ? id : undefined,
       text: value.text,
       image: value.image,
+      images: value.images,
       version: value.version,
     }
   }
@@ -60,7 +61,7 @@ export function useDrafts(course: string, branch: string, session: string, remot
     await Promise.all(values.map((k) => write(k)))
     return values.map(get)
   }
-  function change(key: string, fields: Partial<Pick<Draft, 'text' | 'image'>>) {
+  function change(key: string, fields: Partial<Pick<Draft, 'text' | 'image' | 'images'>>) {
     const item = get(key)
     list.current.set(key, { ...item, ...fields, error: undefined, dirty: true })
     sync()

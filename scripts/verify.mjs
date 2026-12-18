@@ -34,6 +34,7 @@ if (process.argv.includes('--full')) {
   run(node, '--disable-warning=ExperimentalWarning', 'tests/journey.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/lesson-browser.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/training-browser.ts')
+  run(node, '--disable-warning=ExperimentalWarning', 'tests/pages-browser.ts')
   run(node, '--disable-warning=ExperimentalWarning', 'tests/client-views.ts')
   if (process.env.CML_CHECK_CLIENTS === '1' && process.platform === 'win32') {
     for (const platform of ['android', 'windows'])
@@ -45,7 +46,7 @@ if (process.argv.includes('--full')) {
         'clients/' + platform + '/Build.ps1',
         '-CheckOnly',
       )
-    run(node, 'clients/apple/Package.mjs', '--check-only')
+    run(node, 'scripts/check-mobile.mjs')
     run(node, '--disable-warning=ExperimentalWarning', 'tests/desktop-probe.ts')
   }
   if (process.env.CML_REFERENCE)

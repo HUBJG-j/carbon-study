@@ -499,6 +499,7 @@ export class Lab {
       confirmed: args.confirmed === true,
       source,
       agent: args.agent,
+      ...(args.images?.length ? { images: args.images } : {}),
       supersedes: args.supersedes,
     }
     this.run('INSERT INTO memory VALUES(?,?,?)', m.id, c.id, JSON.stringify(m))

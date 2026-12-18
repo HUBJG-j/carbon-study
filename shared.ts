@@ -56,6 +56,7 @@ export type Material = {
 export const layers = ['原始', '过程', '知识', '能力', '偏好', '课程', '接力'] as const
 export type Layer = (typeof layers)[number]
 export type Memory = {
+  images?: string[]
   id: string
   task: string
   layer: Layer

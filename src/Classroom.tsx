@@ -28,6 +28,9 @@ import {
 import { progress, type Course } from '../shared.ts'
 import {
   mainThread,
+  maxPages,
+  pageList,
+  photoFields,
   report,
   selectedTeacher,
   sessionStatus,
@@ -45,7 +48,8 @@ import { LessonStream, type StreamProps } from './LessonStream.tsx'
 import { useDrafts } from './lesson-drafts.ts'
 import { Scorecard } from './LessonWidgets.tsx'
 import Picture, { type PictureTarget, type Region } from './Picture.tsx'
-import { FlowBoard, photoURL } from './Flow.tsx'
+import { FlowBoard } from './Flow.tsx'
+import { PageGallery } from './PhotoPages.tsx'
 import Rich from './Markdown.tsx'
 import './classroom.css'
 import { AccessPicker } from './Research.tsx'
@@ -136,7 +140,7 @@ function TeacherPicker({
       </div>
       {valid ? (
         <small>
-          {picked.image ? '可看原图' : '只发送图片的本机 OCR 文字'} ·{' '}
+          {picked.image ? '可提交多页照片' : '该选项未声明图像能力'} ·{' '}
           {picked.efforts.length ? '可手动指定思考强度' : '此配置不支持单独调整思考强度'}
           {value.agent === 'codex' && !value.model ? '。选择具体模型可查看可用档位和原图能力。' : ''}
         </small>
@@ -638,14 +642,27 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
       jump(result.thread)
     })
   }
-  const savePicture = async (image: string, region: Region) => {
+  const savePicture = async (image: string, region: Region, branchNode?: string) => {
     if (!target) return
-    if (target.node) {
-      const n = nodes.find((v) => v.id === target.node)!
+    if (target.node || branchNode) {
+      const n = nodes.find((v) => v.id === (branchNode || target.node))!
       await ask({ node: n.id, quote: n.text.slice(0, 320) || '图片选区', region }, image)
     } else if (target.key) {
-      drafts.change(target.key, { image })
-      await drafts.flush([target.key])
+      const ids = [...pageList(drafts.get(target.key))]
+      if (target.replace != null) {
+        if (!ids[target.replace] || ids[target.replace] !== target.original)
+          throw Error('原页已变化，请重新选择要替换的照片')
+        ids[target.replace] = image
+      } else {
+        if (ids.length >= maxPages) throw Error('最多附 12 张图片，请先移除不需要的页面')
+        ids.push(image)
+      }
+      drafts.change(target.key, photoFields(ids))
+      try {
+        await drafts.flush([target.key])
+      } catch {
+        notice('照片已附在本页，草稿尚未同步，请先保留页面并重试。')
+      }
     }
   }
   const deliver = async (thread: string, keys: string[], text?: string, chain = false) => {
@@ -662,11 +679,11 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
             answers: values.map((d) => ({
               id: d.key.slice(7),
               text: d.text,
-              image: d.image,
+              ...photoFields(pageList(d)),
               version: d.version,
             })),
           }
-        : { text: text ?? composed?.text, image: composed?.image, version: composed?.version }
+        : { text: text ?? composed?.text, ...photoFields(pageList(composed)), version: composed?.version }
       if (chain && (document.hidden || closing.current)) return
       const resp = await api('classroom/action', {
         ...scope,
@@ -993,7 +1010,7 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
           target={target}
           {...scope}
           close={() => crop(undefined)}
-          vision={teacher.vision}
+          vision={teacher.vision || ['dsh', 'antigravity'].includes(teacher.agent)}
           save={savePicture}
         />
       )}
@@ -1277,7 +1294,7 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
                       className="quiet"
                       onClick={() =>
                         run(async () => {
-                          drafts.change(v.key, { text: v.text, image: v.image })
+                          drafts.change(v.key, { text: v.text, ...photoFields(pageList(v)) })
                           await drafts.flush([v.key])
                           close()
                           jump(mainThread, v.key.slice(7))
@@ -1289,11 +1306,7 @@ function Active({ c, link, view, reload, choices, openingJob, offline }: ActiveP
                   )}
                 </div>
                 <Rich text={v.text || '（未填写文字）'} />
-                {v.image && (
-                  <figure className="lesson-photo">
-                    <img alt="草稿图片" src={photoURL(c, session, v.image)} />
-                  </figure>
-                )}
+                <PageGallery course={c} session={session} ids={pageList(v)} caption="草稿图片" />
               </article>
             ))}
             {!versions.length && <p>尚无保存的草稿。</p>}

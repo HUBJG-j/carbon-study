@@ -1,3 +1,4 @@
+import { PageGallery } from './PhotoPages.tsx'
 import { useEffect, useState } from 'react'
 import { ResourcePanel } from './Research.tsx'
 import {
@@ -248,6 +249,7 @@ export function ArchivePage() {
                       )}
                     </div>
                     <div className="pre mt12">{m.text}</div>
+                    {!!m.images?.length && <PageGallery course={c} session="assist" ids={m.images} />}
                     {h.workspaces?.[m.id] && <ResourcePanel course={c} record={h.workspaces[m.id]} />}
                     {lesson && (
                       <button

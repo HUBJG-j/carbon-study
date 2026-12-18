@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createApp } from '../server/app.ts'
 import { base, hash } from '../server/core.ts'
-import { androidPackage, appLinks, clientVersion, platformVersion } from '../server/clients.ts'
+import { androidPackage, ipadPackage, appLinks, clientVersion, platformVersion } from '../server/clients.ts'
 
 test('install links are per-host and never include credentials, API paths, or a pairing value', () => {
   const safe = 'https://desk-one.example.ts.net:8443'
@@ -42,7 +42,12 @@ test('release metadata, manifest version, public files and native application po
     native.includes('android:usesCleartextTraffic="false"') && native.includes('android:allowBackup="false"'),
   )
   assert(!native.includes('android:debuggable="true"'))
-  assert.equal(native.match(/<uses-permission /g)?.length, 1)
+  assert.equal(native.match(/<uses-permission /g)?.length, 2)
+  assert(
+    native.includes('android.permission.ACCESS_NETWORK_STATE') &&
+      native.includes('android.permission.INTERNET') &&
+      !native.includes('BIND_VPN_SERVICE'),
+  )
   const android = fs.readFileSync(path.join(base, 'clients/android/src/ClassroomActivity.java'), 'utf8')
   assert(
     android.includes('setWebContentsDebuggingEnabled(false)') &&
@@ -85,7 +90,7 @@ test('unpaired private install page exposes the selected release only; owner and
   bytes.writeUInt32LE(0x04034b50, 0)
   const info = {
     version: clientVersion,
-    code: 20100,
+    code: 30000,
     size: bytes.length,
     sha256: hash(bytes),
     certificate: 'b'.repeat(64),
@@ -93,6 +98,17 @@ test('unpaired private install page exposes the selected release only; owner and
   }
   fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify(info))
   fs.writeFileSync(release, bytes)
+  const apple = path.join(local, 'test-clients', 'apple')
+  fs.mkdirSync(apple, { recursive: true })
+  const ipa = Buffer.from(bytes)
+  ipa.write('Payload/CML.app/Info.plist', 90)
+  ipa.write('Payload/CML.app/CML', 200)
+  fs.writeFileSync(path.join(apple, 'CML-iPad.ipa'), ipa)
+  assert.equal(ipadPackage(apple), null)
+  fs.writeFileSync(path.join(apple, 'CML-iPad.ipa.sha256'), hash(bytes))
+  assert.equal(ipadPackage(apple), null)
+  fs.writeFileSync(path.join(apple, 'CML-iPad.ipa.sha256'), hash(ipa) + '  CML-iPad.ipa')
+  assert.equal(ipadPackage(apple)?.info.sha256, hash(ipa))
   assert.equal(androidPackage(dir)?.info.size, bytes.length)
   assert(!JSON.stringify(androidPackage(dir)?.info).includes('untrusted-field'))
   const tailURL = 'https://desk-one.example.ts.net:8443',
@@ -130,6 +146,14 @@ test('unpaired private install page exposes the selected release only; owner and
   assert(!res.headers['set-cookie'])
   const tablet = await get('/install', { 'user-agent': 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)' })
   assert(tablet.body.indexOf('<h2>iPad') < tablet.body.indexOf('<h2>Android'))
+  assert(tablet.body.includes('下载 iPad IPA') && tablet.body.includes('AltStore Classic'))
+  const ios = await get('/install/CML-iPad.ipa')
+  assert.equal(ios.statusCode, 200)
+  assert.equal(ios.headers['x-cml-sha256'], hash(ipa))
+  assert.equal(ios.headers['content-type'], 'application/octet-stream')
+  assert.match(String(ios.headers['cache-control']), /no-store/)
+  assert.deepEqual(ios.rawPayload, ipa)
+  assert.equal((await get('/install/CML-iPad.ipa', { host: 'untrusted.example.org' })).statusCode, 403)
   const apk = await get('/install/CML-Android.apk')
   assert.equal(apk.statusCode, 200)
   assert.deepEqual(apk.rawPayload, bytes)
@@ -151,6 +175,7 @@ test('unpaired private install page exposes the selected release only; owner and
   const settings = (await app.inject({ url: '/api/settings', headers: owner })).json()
   assert(settings.installQR.startsWith('data:image/png;base64,'))
   assert.equal(settings.android.sha256, info.sha256)
+  assert.equal(settings.ipad.sha256, hash(ipa))
   assert(!JSON.stringify(settings.android).includes('untrusted-field'))
   const code = (
     await app.inject({ url: '/api/settings/pair', method: 'POST', headers: owner, payload: {} })

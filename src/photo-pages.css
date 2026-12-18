@@ -1,0 +1,229 @@
+.cml-pages,
+.photo-rail {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 5px 0;
+  scroll-snap-type: x proximity;
+}
+.cml-pages .page-thumb {
+  flex-shrink: 0;
+  display: grid;
+  gap: 3px;
+  padding: 5px;
+  min-width: 0;
+  max-width: min(230px, 76vw);
+  background: var(--paper, #fffefa);
+  color: #426050;
+  border: 1px solid #dfe6dc;
+  border-radius: 10px;
+  scroll-snap-align: start;
+}
+.cml-pages .page-thumb img {
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  max-height: 176px;
+  object-fit: contain;
+  margin: auto;
+  border-radius: 6px;
+}
+.cml-pages .page-thumb span,
+.photo-tray header,
+.photo-tray header b,
+.import-photo,
+.import-photo span {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.cml-pages .page-thumb span {
+  justify-content: center;
+}
+.cml-pages svg,
+.photo-tray svg,
+.import-photo svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.photo-tray {
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 10px 4px;
+  border-radius: 12px;
+  background: #eef3ec;
+  color: #486652;
+  margin: 5px 0;
+}
+.photo-tray header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.photo-tray .photo-rail article {
+  position: relative;
+  background: #fffefa;
+  border-radius: 10px;
+  border: 1px solid #dae3d6;
+  flex: 0 0 139px;
+  padding: 3px;
+  scroll-snap-align: start;
+}
+.thumb-wrap .cml-pages {
+  padding: 0;
+  display: block;
+}
+.thumb-wrap .page-thumb {
+  width: 100%;
+  display: block;
+  padding: 0;
+  border: 0;
+}
+.thumb-wrap .page-thumb span {
+  display: none;
+}
+.thumb-wrap .page-thumb img {
+  width: 100%;
+  height: 84px;
+  object-fit: contain;
+}
+.thumb-wrap > b {
+  position: absolute;
+  left: 7px;
+  top: 6px;
+  color: white;
+  background: #244d40de;
+  border-radius: 6px;
+  font-size: 11px;
+  padding: 2px 6px;
+  pointer-events: none;
+}
+.photo-order {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.photo-order button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 33px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 0;
+  color: #375645;
+}
+.photo-order button:disabled {
+  opacity: 0.26;
+}
+.photo-order button:not(:disabled):hover {
+  background: #e2eedf;
+}
+.paper-zoom {
+  display: grid;
+  place-items: center;
+  max-height: 72dvh;
+  overflow: auto;
+  background: #f5f3ec;
+  border-radius: 10px;
+}
+.paper-zoom img {
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+.import-photo {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 6px 0;
+}
+.import-photo img {
+  width: 70px;
+  height: 64px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #ebece7;
+}
+.camera-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 4px 0 6px;
+  color: #315b4a;
+}
+.camera-strip select {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  flex: 1;
+  min-height: 34px;
+  font-size: 12px;
+}
+.camera-strip .icon {
+  background: #edf3ec;
+  color: #305745;
+}
+.photo-editor-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.photo-tray input[hidden],
+.camera-strip input[hidden] {
+  display: none;
+}
+.class-compose:has(.photo-tray) {
+  max-height: 52dvh;
+  overflow: auto;
+}
+.class-compose .class-write .icon {
+  padding: 4px;
+  flex-shrink: 0;
+  min-width: 30px;
+  width: 30px;
+}
+.class-compose .class-write textarea {
+  min-width: 0;
+}
+.class-compose .class-write {
+  gap: 4px;
+}
+.chat .cml-pages,
+.tutor .photo-tray {
+  max-width: 100%;
+}
+@media (max-width: 700px) {
+  .photo-tray {
+    padding: 6px;
+  }
+  .thumb-wrap .page-thumb img {
+    height: 66px;
+  }
+  .photo-tray .photo-rail article {
+    flex-basis: 146px;
+  }
+  .photo-order button {
+    height: 36px;
+    width: 34px;
+  }
+  .exercise-input .row:has(.camera-strip),
+  .exercise-input > .row {
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .tutor .photo-tray .thumb-wrap .page-thumb img {
+    height: 52px;
+  }
+  .tutor .chatstream {
+    min-height: 100px;
+  }
+}

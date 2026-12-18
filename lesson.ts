@@ -73,6 +73,7 @@ export type Kind =
   | 'note'
 export type Mode = 'lead' | 'assist' | 'self'
 export type LessonNode = {
+  images?: string[]
   workspace?: import('./ai-access.ts').WorkspaceRecord
   id: string
   session: string
@@ -150,7 +151,15 @@ export type Graph = {
   sessions: Session[]
   edges: Edge[]
 }
-export type Draft = { key: string; text: string; image?: string; version: string; at?: string }
+export const maxPages = 12
+export type PageSet = { image?: string; images?: string[] }
+export const pageList = (value?: PageSet | null): string[] =>
+  value?.images?.length ? value.images : value?.image ? [value.image] : []
+export const photoFields = (images: string[]): PageSet => ({
+  image: images[0],
+  images: images.length ? images : undefined,
+})
+export type Draft = PageSet & { key: string; text: string; version: string; at?: string }
 export type LessonView = {
   access?: import('./ai-access.ts').Access
   workspace?: string

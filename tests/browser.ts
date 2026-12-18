@@ -128,7 +128,7 @@ try {
   await shot(mobile, 'mobile-home')
   await nav(desktop, 'task/' + first.id + '/' + tid)
   await btn(desktop, '导入').click()
-  await desktop.locator('input[type=file]').setInputFiles({
+  await desktop.locator('input[aria-label="选择资料文件"]').setInputFiles({
     name: '线代课堂提要.md',
     mimeType: 'text/markdown',
     buffer: Buffer.from('## 初等变换\n对矩阵进行初等行变换不改变矩阵的秩。\n第二节：伴随矩阵'),

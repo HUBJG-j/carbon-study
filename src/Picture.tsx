@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState, type PointerEvent, type ClipboardEvent } from 'react'
-import { Camera, Crop, ImagePlus, Loader2, RotateCcw } from 'lucide-react'
+import { Camera, Crop, ImagePlus, Loader2, RotateCcw, RotateCw } from 'lucide-react'
 import { api, Modal } from './ui.tsx'
 import type { Anchor } from '../lesson.ts'
 
-export type PictureTarget = { node?: string; key?: string; file?: File; capture?: HTMLElement }
+export type PictureTarget = {
+  node?: string
+  key?: string
+  file?: File
+  capture?: HTMLElement
+  replace?: number
+  original?: string
+  allowBranch?: string
+}
 export type Region = NonNullable<Anchor['region']>
 type Point = { x: number; y: number }
 const full: Region = { x: 0, y: 0, w: 1, h: 1 }
@@ -47,7 +55,7 @@ export function PickPicture({
         type="file"
         hidden
         ref={input}
-        accept="image/png,image/jpeg,image/webp,image/bmp"
+        accept={camera ? 'image/*' : 'image/png,image/jpeg,image/webp,image/bmp,image/heic,image/heif'}
         capture={camera ? 'environment' : undefined}
         onChange={(e) => {
           const f = e.target.files?.[0]
@@ -168,9 +176,12 @@ export default function Picture({
   branch: string
   session: string
   vision: boolean
-  save: (digest: string, region: Region) => Promise<void>
+  save: (digest: string, region: Region, branchNode?: string) => Promise<void>
 }) {
-  const [ocr, review] = useState<{ image: string; text: string }>()
+  const [sendToBranch, side] = useState(false)
+  const replacement = useRef<HTMLInputElement>(null)
+  const [edited, edit] = useState<Blob>()
+  const [rotation, turn] = useState(0)
   const [src, set] = useState(''),
     [region, select] = useState(full),
     [busy, work] = useState(false),
@@ -182,10 +193,36 @@ export default function Picture({
     let live = true,
       link = ''
     const create = async () => {
-      const f = target.capture ? await grab(target.capture) : target.file!
+      const f = edited || (target.capture ? await grab(target.capture) : target.file!)
       if (!f || f.size > 32 * 1024 * 1024) throw Error('请选用 32 MB 以内的图片。')
       if (!live) return
-      link = URL.createObjectURL(f)
+      if (rotation) {
+        const image = await createImageBitmap(f)
+        try {
+          const theta = (rotation * Math.PI) / 2
+          const ratio = Math.min(
+            1,
+            4000 / Math.max(image.width, image.height),
+            Math.sqrt(10_000_000 / (image.width * image.height)),
+          )
+          const w = Math.max(1, Math.round(image.width * ratio)),
+            h = Math.max(1, Math.round(image.height * ratio))
+          const canvas = document.createElement('canvas')
+          canvas.width = rotation % 2 ? h : w
+          canvas.height = rotation % 2 ? w : h
+          const ctx = canvas.getContext('2d')!
+          ctx.translate(canvas.width / 2, canvas.height / 2)
+          ctx.rotate(theta)
+          ctx.drawImage(image, -w / 2, -h / 2, w, h)
+          const b = await new Promise<Blob>((ok, err) =>
+            canvas.toBlob((v) => (v ? ok(v) : err(Error('旋转失败，请重试'))), 'image/png'),
+          )
+          if (!live) return
+          link = URL.createObjectURL(b)
+        } finally {
+          image.close()
+        }
+      } else link = URL.createObjectURL(f)
       set(link)
     }
     void create().catch((e) => {
@@ -195,7 +232,7 @@ export default function Picture({
       live = false
       if (link) URL.revokeObjectURL(link)
     }
-  }, [target])
+  }, [target, edited, rotation])
   function point(e: PointerEvent<HTMLElement>): Point {
     const rect = img.current!.getBoundingClientRect()
     return {
@@ -211,28 +248,26 @@ export default function Picture({
     if (!sw || !sh || !w || !h) return
     work(true)
     try {
-      if (ocr) {
-        await api('classroom/photo-text', { course, branch, session, ...ocr, confirm: true })
-        await save(ocr.image, region)
-        close()
-        return
-      }
-      const scale = Math.min(1, 2400 / Math.max(w * sw, h * sh), Math.sqrt(3500000 / (sw * sh * w * h)))
+      fail('')
+      let scale = Math.min(1, 2400 / Math.max(w * sw, h * sh), Math.sqrt(3500000 / (sw * sh * w * h)))
       const canvas = document.createElement('canvas')
-      canvas.width = Math.max(1, Math.floor(sw * w * scale))
-      canvas.height = Math.max(1, Math.floor(sh * h * scale))
-      const ctx = canvas.getContext('2d')!
-      ctx.fillStyle = 'white'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-      ctx.drawImage(source, x * sw, y * sh, sw * w, sh * h, 0, 0, canvas.width, canvas.height)
-      const data = canvas.toDataURL('image/png')
-      if (data.length > 7100000) throw Error('请缩小选区，图片需小于 5 MB。')
-      const result = await api('classroom/photo', { course, branch, session, data, ocr: !vision })
-      if (!vision) {
-        review({ image: result.image, text: result.text })
-        return
+      let data = ''
+      for (let n = 0; n < 6; n++) {
+        canvas.width = Math.max(1, Math.floor(sw * w * scale))
+        canvas.height = Math.max(1, Math.floor(sh * h * scale))
+        const ctx = canvas.getContext('2d')!
+        ctx.fillStyle = 'white'
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(source, x * sw, y * sh, sw * w, sh * h, 0, 0, canvas.width, canvas.height)
+        data = canvas.toDataURL('image/png')
+        if (data.length < 6_600_000) break
+        scale *= 0.84
       }
-      await save(result.image, region)
+      if (!data.startsWith('data:image/png;') || data.length >= 6_600_000)
+        throw Error('请缩小选区再试，图片尚未上传。')
+      const result = await api('classroom/photo', { course, branch, session, data })
+      await save(result.image, region, sendToBranch ? target.allowBranch : undefined)
       close()
     } catch (e) {
       fail((e as Error).message)
@@ -249,17 +284,13 @@ export default function Picture({
       size="wide"
     >
       <div className="picture-editor">
-        <p>
-          {ocr
-            ? '请对照选区核对文字，可手动修正公式。原图只留在本机。'
-            : '在图片上拖动选择区域。只保存选中的部分，确认发送前不会交给老师。'}
-        </p>
+        <p>在图片上拖动裁剪，或保留整页。确认提交前不会交给老师。</p>
         {src ? (
           <div className={'picture-well ' + (zoom ? 'picture-zoom' : '')}>
             <div
               className="picture-surface"
               onPointerDown={(e) => {
-                if (ocr || busy) return
+                if (busy) return
                 e.preventDefault()
                 e.currentTarget.setPointerCapture(e.pointerId)
                 from.current = point(e)
@@ -302,42 +333,91 @@ export default function Picture({
             </p>
           )
         )}
-        {ocr && (
-          <label>
-            核对识别结果
-            <textarea
-              aria-label="核对识别结果"
-              rows={4}
-              maxLength={12000}
-              placeholder="没有识别到文字，请补写或换用看图模型"
-              value={ocr.text}
-              onChange={(e) => review({ ...ocr, text: e.target.value })}
-            />
-          </label>
+        {target.allowBranch && (
+          <div className="switches stretch">
+            <button type="button" className={!sendToBranch ? 'chosen' : ''} onClick={() => side(false)}>
+              附到主课
+            </button>
+            <button type="button" className={sendToBranch ? 'chosen' : ''} onClick={() => side(true)}>
+              另开追问
+            </button>
+          </div>
         )}
-        <small>{vision ? '所选模型支持原图输入。' : '所选老师只接收本机 OCR 转写，不会看到原图。'}</small>
+        <small>
+          {vision ? '按原图提交，不用文字识别代替照片。' : '可先保存照片，发送前请核对老师的图片能力。'}
+        </small>
         {error && <div className="warning">{error}</div>}
-        <div className="row">
+        <div className="row photo-editor-actions">
           <div className="inline wrap">
             <button
               className="quiet"
               onClick={() => {
-                review(undefined)
                 select(full)
                 fail('')
               }}
               disabled={busy}
             >
               <RotateCcw />
-              {ocr ? '重新裁剪' : '整图'}
+              整图
             </button>
+            {!target.capture && (
+              <>
+                <button
+                  className="quiet"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    select(full)
+                    set('')
+                    turn((n) => (n + 1) % 4)
+                    fail('')
+                  }}
+                >
+                  <RotateCw />
+                  旋转
+                </button>
+                <button
+                  className="quiet"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => replacement.current?.click()}
+                >
+                  <Camera />
+                  重拍
+                </button>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  hidden
+                  ref={replacement}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    e.target.value = ''
+                    if (f) {
+                      select(full)
+                      turn(0)
+                      set('')
+                      edit(f)
+                      fail('')
+                    }
+                  }}
+                />
+              </>
+            )}
             <button className="quiet" disabled={busy} onClick={() => enlarge(!zoom)}>
               {zoom ? '适应高度' : '放大选区'}
             </button>
           </div>
-          <button className="primary" onClick={upload} disabled={!src || busy || (!!ocr && !ocr.text.trim())}>
+          <button className="primary" onClick={upload} disabled={!src || busy}>
             {busy ? <Loader2 className="spin" /> : <Crop />}
-            {ocr ? '确认识别结果' : !vision ? '在本机识别' : target.node ? '截取并追问' : '使用这张图'}
+            {target.node
+              ? '截取并追问'
+              : sendToBranch
+                ? '另开追问'
+                : target.replace != null
+                  ? '替换这一页'
+                  : '使用这张图'}
           </button>
         </div>
       </div>

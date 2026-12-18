@@ -1,6 +1,6 @@
-# CML · 独立客户端
+# CML 3.0 · 独立客户端与安装指南
 
-三个入口都使用同一台 Windows 主机的课程和学习进度。Windows 可直接在本机学习；从 Android 或 iPad 访问时，电脑需要开机、保持联网且不休眠，移动设备需要加入同一 Tailscale 私人网络。安装应用不会把主库复制到移动设备。未连接时无法读写主库或调用电脑上的老师。
+三个入口都使用同一台 Windows 主机的课程和学习进度。Windows 可直接在本机学习；从 Android 或 iPad 访问时，电脑需要开机、保持联网且不休眠，独立应用通过内置 Tailscale 节点加入相同的私人网络。安装应用不会把主库复制到移动设备。未连接时无法读写主库或调用电脑上的老师。
 
 ## Windows
 
@@ -11,23 +11,42 @@
 - 当前用户安装位置：`%LOCALAPPDATA%/Programs/CarbonModelLab/CML.exe`。桌面配置、WebView2 缓存和本机签名身份互相独立。请勿将这些目录复制到源码仓库。
 - 撤回桌面入口：关闭应用后运行 `./clients/windows/Install.ps1 -Restore -CheckOnly` 核对，确认后去掉 `-CheckOnly`，恢复原来的两处浏览器快捷方式。原件保存在本机受忽略的 .runtime/releases/desktop-original。正式学习数据和后台不受影响。
 
+## 先准备电脑
+
+电脑上打开「设置 → 手机连接」，记下**私人 HTTPS 地址**，包括末尾的端口号。下载对应安装包，传到手机或平板。不要把手机上的地址填成本机回环地址。浏览器访问安装页也要能进私网；如果系统 VPN 已有其他用途，直接在电脑上取包即可。
+
 ## Android 8.0 及以上
 
-1. 开启 Tailscale。电脑端进入「设置 → 手机连接」，用手机扫描下方「安装手机与平板应用」二维码。也可在训练台私人根网址后添加 `/install`。网页上的「核对安装包与签名」显示两个 SHA-256。
-2. 下载「安卓版」。系统若询问，请只允许你用于本次下载的浏览器或文件管理器安装这个来源，装完可关闭该权限。请保留系统的安全检查。
-3. 返回刚才的安装页，点击「用安卓版打开」。应用会显示电脑地址，核对无误后点击「连接训练台」。如果浏览器不支持唤起，直接打开应用，复制并粘贴电脑显示的完整 HTTPS 私人地址。
-4. 在电脑的「设置 → 手机连接」点「生成配对码」，在新应用中输入该码。配对码为 8 位数字，5 分钟内可用一次。原浏览器不必解绑。右上角「•••」可重新连接或更换电脑。丢失设备时请到电脑设置撤销该设备的授权。
-5. 应用只申请网络权限。文件使用系统选择器，拍照通过系统相机，导出文件由本人选择目标。请将 Android System WebView 更新到当前版本。安装包不含主机地址、用户资料或访问令牌。覆盖安装请使用同一签名的后续版本，不要为更新随意卸载旧版。
+1. 选 CML-Android.apk，支持 64 位 ARM 和 x86_64。更新 Android System WebView。已安装旧版时选择覆盖安装，勿先卸载。校验签名不一致就停止，保留旧版。
+2. 打开训练台，粘贴电脑的私人地址并核对，点「连接训练台」。原版已保存地址的，首次升级可直接进入授权步骤。应用仅申请网络和网络状态权限。拍照由系统相机完成，资料上传由本人选择。
+3. 点「登录 Tailscale」，在官方页面授权该应用加入你电脑所在的网络。回到 CML，若出现配对页，在电脑生成 8 位码并在 5 分钟内输入。已有有效配对可沿用。安装完成可关闭本次使用的未知来源安装权限。
 
-构建：安装 JDK 和 Android SDK Platform 35、Build Tools 35.0.0，配置 JAVA_HOME 与 ANDROID_HOME，或传入 `-JavaHome`、`-SdkRoot`。编译验证用 `./clients/android/Build.ps1 -CheckOnly`。首次创建签名身份使用 `-InitializeSigningKey`；后续只运行 `./clients/android/Build.ps1`。签名身份在当前用户的本机保护目录，口令由 Windows DPAPI 保护，不随 APK、源码或课程备份分发。若迁移电脑，请先用原账户单独保管签名身份，丢失后无法用新签名覆盖旧安装。主机进程启动时加载核对过的安装包及摘要；替换后正常重启 CML 服务。
+## iPad：Windows + AltStore Classic
 
-## iPad / iPhone
+使用 **CML-iPad.ipa**，不需要解压。它是 iPadOS 18.1 以上的真机包，需要在本地重签；之前的 CML-iPad-Source.zip 是源码预览，无法直接安装。这里不需要自备 Mac。
 
-**长期使用：主屏幕 App。** 安装并登录 [Tailscale](https://tailscale.com/docs/install/ios)。使用 Safari 打开训练台首页（地址以斜杠结束，不是 /install）。轻点「共享」，必要时选择「查看更多」，轻点「添加到主屏幕」。如有「作为网页 App 打开」则开启，再点「添加」。从新图标进去，按提示配对。本模式使用独立窗口，不需要 Xcode 或每周签名。横屏可并排看主讲和追问，较窄窗口只显示当前对话。详见 [Apple 主屏幕说明](https://support.apple.com/zh-hans/guide/ipad/ipad8f1f7a29/ipados)。
+1. Windows 按 [AltStore 官方指南](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows) 准备 [iTunes](https://apps.microsoft.com/detail/9pb2mz1zmb1s) 和 Windows 版 AltServer。只从官方渠道取得软件，安装前核对来源。按学校或电脑的安全策略决定是否安装第三方工具。
+2. USB 连接并解锁 iPad，确认「信任此电脑」。打开 iTunes，按需开启 Wi-Fi 同步。启动 AltServer，从系统托盘点「Install AltStore」，选择自己的 iPad。Apple 账号和二次验证由本人在设备上完成，不要把密码发给任何助手。
+3. 按系统提示，在「设置 → 通用 → VPN 与设备管理」核对并信任本人的开发者身份。若提示需要开发者模式，在「设置 → 隐私与安全性 → 开发者模式」本人确认并重启。在 iPad 上打开 AltStore Classic。
+4. 将 IPA 保存到 iPad 的「文件」。保持与 AltServer 同一 Wi-Fi 或 USB 连接，在 AltStore 的 My Apps 点击 ＋，选取 IPA 等待签名和安装。安装成功后直接点主屏幕上的 CML 图标，不是从 Swift Playground 运行。
+5. 在 CML 输入电脑地址，首轮在 Tailscale 官方页面授权，回到应用完成电脑配对。首次拍照时允许相机访问。授权被拒可先用相册，并在系统设置中调整。
+6. **免费个人签名通常 7 天到期。** 让电脑上的 AltServer 运行，与 iPad 同一 Wi-Fi 或保持 USB 连接，到期前到 My Apps 点 Refresh All，确认有效期已更新。后台刷新不保证成功。参见 [AltServer 连接](https://faq.altstore.io/altstore-classic/altserver) 和 [刷新说明](https://faq.altstore.io/altstore-classic/your-altstore)。
 
-**可选：原生外壳工程。** 将 CML-iPad-Source.zip 传到 iPad，使用「文件」解压，再用 Apple 的 Swift Playground 打开 CML.swiftpm，选择运行 App。需支持 Swift 5.9 的版本和 iPadOS 17 或更高版本。该工程以 SwiftUI 与 WKWebView 连接同一私人地址，不附带 Apple 开发团队或分发证书。它是源工程，不是可点装的 IPA。在 Swift Playground 中运行不等于签名安装或上架，参见 [Apple 运行说明](https://support.apple.com/zh-cn/guide/playgrounds-ipad/itc650868b1f/ipados)。
+若暂时不安装 IPA，可用 Safari 打开私人首页，再「共享 → 添加到主屏幕」。这个备用入口仍需浏览器能访问私网，不能使用独立应用内置的网络。
 
-如需原生安装，可在 Mac 的 Xcode 打开工程，选择自己的签名团队和唯一的 Bundle ID，连接 iPad 后编译运行。Apple 免费个人团队的预置描述文件 7 天后到期；更长期的分发需按 Apple 的签名和分发规则办理。[Apple 账户说明](https://developer.apple.com/cn/help/account/basics/about-your-developer-account)。Windows 不提供 iPadOS SDK；本项目的 Windows 验收只检查源文件、资源结构及 WebKit 浏览体验，不能代替 Apple 端编译与真机测试。
+## 日常使用与故障排查
+
+- Android 的 NekoBox 和 iPad 的 Jamjams 可以保持开启进行测试。应用不申请系统 VPN，网页、图片和下载都应走同一台电脑的私人 HTTPS 入口。实际外层路由受代理与网络规则影响。Tailscale 可以先经加密中转再切到点对点，不能以直连字样判定代理消耗为零。
+- 提示未发现电脑时，先检查电脑是否休眠、是否在同一 Tailscale 私网，再核对地址和端口。私网登录与训练台配对互不替代。检查是否需要管理员批准新设备。不要忽略证书错误。
+- 如果断网发生在上传中，保留当前窗口并重试该页。若提交后没收到批改，先到「教学回执」核对原任务；不要直接再次发送。对提示页码不一致的作答，用「核对并重交」检查原图和页序。
+- 不再使用某台设备时，撤销训练台中的设备授权，并在 Tailscale 里移除对应的应用节点。不要删除电脑主库。卸载应用会失去本机未同步内容。
+
+## 构建与发布
+
+- 安卓：JDK、Android SDK Platform 35、Build Tools 35.0.0、NDK r30、Go 1.27.5。设置 JAVA_HOME、ANDROID_HOME 与 ANDROID_NDK_HOME。运行 `./clients/android/Build.ps1 -CheckOnly` 验证；首次签名才使用 `-InitializeSigningKey`，后续保持原身份。用 `-StageRelease` 在隔离目录生成签名 APK，核验后再发布。构建依赖按摘要核对。原 AndroidSigning 目录由本机 Windows 用户保护，请独立保管。
+- iPad：使用标准 macOS 构建机和 Xcode 执行 `bash clients/apple/Build.sh`。私密仓库只允许手动触发设备构建；不使用 Apple 私钥或学习数据。IPA 里的临时签名不是个人设备安装授权。云端编译受账户包含额度与预算限制。下载 IPA 和对应 SHA-256，核对后再交给用户在本地签名。
+- 主机启动时从本机运行目录的 apps/android 载入 CML-Android.apk 与 release.json，从 apps/apple 载入 CML-iPad.ipa 与 CML-iPad.ipa.sha256。路径或指纹不符时不提供下载。安装文件不含学习库、私人地址和登录凭据。
+- 私网内核：`node scripts/check-mobile.mjs` 验证本地端口和 TLS 转发边界。可在 clients/netcore 运行 `go test -mod=mod -tags cmltest,cmlmesh -run TestTwoPrivateNodes .`，以隔离的控制服务和两台临时节点验证真实用户态数据传输，勿把测试依赖写入正式模块清单。
 
 ## 复验
 

@@ -102,7 +102,7 @@ export function Settings() {
   const bk = data.backup
   return (
     <>
-      <Heading title="设置" subtitle="Carbon Model Lab 2.2.0 · 本机数据与连接" />
+      <Heading title="设置" subtitle="Carbon Model Lab 3.0.0 · 本机数据与连接" />
       <div className="settingsgrid">
         <section className="panel">
           <h2 className="sectionheading">
@@ -262,8 +262,8 @@ export function Settings() {
             手机连接
           </h2>
           <p className="mt12">
-            电脑和移动设备需连接同一 Tailscale
-            私人网络。电脑需开机且不休眠。扫码打开网页版，或用下方安装码获取应用。
+            电脑保持开机并连入
+            Tailscale。新版应用内置私网，首次登录后自动重连。网页版和安装页仍需浏览器能访问该私网。
           </p>
           <div className="info">
             {network || settings.tailURL || '检查私人网络是否已配置'}
@@ -353,9 +353,10 @@ export function Settings() {
               <div className="pairdisplay install-qr">
                 <img width="136" height="136" src={settings.installQR} alt="客户端安装页二维码" />
                 <div>
-                  <b>扫码下载 APK 或查看 iPad 指引</b>
+                  <b>安卓与 iPad 独立应用</b>
                   <p>
-                    安卓下载 APK 后，回安装页点「用安卓版打开」。iPad 用 Safari 前往首页，再添加到主屏幕。
+                    安装包可在电脑下载后传到设备。首次在应用内登录 Tailscale，无需切换现有
+                    VPN；扫码下载时浏览器需能访问私人网络。
                   </p>
                   <small>二维码只含私人安装网址，不含配对码。</small>
                 </div>
@@ -369,7 +370,16 @@ export function Settings() {
             ) : (
               <small>此主机暂未发布已签名的 Android 客户端。</small>
             )}
-            <p>从新应用打开后，点上方「生成配对码」。已配对的网页仍可继续使用。</p>
+            {settings.ipad && (
+              <>
+                <a className="secondary" href="/install/CML-iPad.ipa" download>
+                  <Download />
+                  下载 iPad IPA · {settings.ipad.version}
+                </a>
+                <small>用 Windows + AltStore Classic 签名安装。免费签名请在 7 天内刷新。</small>
+              </>
+            )}
+            <p>首次核对地址，缺少配对时点上方「生成配对码」。已有有效配对可继续使用。</p>
           </div>
         </section>
         <section className="panel">

@@ -61,8 +61,9 @@ export function purgeCourse(d: Lab, a: Row) {
     const collect = (body: string) => {
       const n = JSON.parse(body)
       if (typeof n.image === 'string' && digest.test(n.image)) images.add(n.image)
+      for (const id of n.images || []) if (typeof id === 'string' && digest.test(id)) images.add(id)
     }
-    for (const table of ['lesson_events', 'lesson_draft_history'])
+    for (const table of ['lesson_events', 'lesson_draft_history', 'memory'])
       for (const row of d.all('SELECT body FROM ' + table + ' WHERE course=?', c.id)) collect(row.body)
     for (const b of c.branches) {
       check(uuid.test(b.id), '无效的路线标识')
@@ -144,8 +145,14 @@ export function purgeCourse(d: Lab, a: Row) {
     for (const sha of images) {
       if (d.get("SELECT 1 FROM kv WHERE k LIKE 'lesson-photo:%' AND k LIKE ? LIMIT 1", '%:' + sha)) continue
       if (
-        ['lesson_events', 'lesson_drafts', 'lesson_draft_history'].some((table) =>
-          d.get('SELECT 1 FROM ' + table + " WHERE json_extract(body,'$.image')=? LIMIT 1", sha),
+        ['lesson_events', 'lesson_drafts', 'lesson_draft_history', 'memory'].some((table) =>
+          d.get(
+            'SELECT 1 FROM ' +
+              table +
+              " t WHERE json_extract(t.body,'$.image')=? OR EXISTS(SELECT 1 FROM json_each(t.body,'$.images') WHERE value=?) LIMIT 1",
+            sha,
+            sha,
+          ),
         )
       )
         continue

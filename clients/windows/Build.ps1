@@ -46,7 +46,7 @@ $opts=@('/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/code
     "$PSScriptRoot\Program.cs","$PSScriptRoot\StudyWindow.cs")
 & $compiler @opts
 if($LASTEXITCODE){throw 'Desktop compilation failed.'}
-$version=(Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw|ConvertFrom-Json).nativeClientVersion
+$version=(Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw|ConvertFrom-Json).desktopShellVersion
 if((Get-Item $file).VersionInfo.FileVersion -ne ($version+'.0')){throw 'Desktop version differs from host package.'}
 if(!$CheckOnly){
     New-Item -ItemType Directory -Force -Path $app|Out-Null

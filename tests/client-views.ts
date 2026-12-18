@@ -22,7 +22,7 @@ fs.writeFileSync(
   path.join(release, 'release.json'),
   JSON.stringify({
     version: clientVersion,
-    code: 20100,
+    code: 30000,
     sha256: hash(fixture),
     size: fixture.length,
     certificate: 'b'.repeat(64),

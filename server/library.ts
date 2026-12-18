@@ -29,7 +29,7 @@ export const kindOf = (filename: string) => {
   const ext = path.extname(filename).slice(1).toLowerCase()
   if (['pdf', 'ppt', 'doc', 'docx', 'xlsx', 'xls', 'pptx'].includes(ext)) return ext
   const kinds: Record<string, string> = {
-    image: 'png jpg jpeg webp bmp gif tif tiff',
+    image: 'png jpg jpeg webp bmp gif tif tiff heic heif',
     audio: 'wav ogg m4a mp3 flac oga aac opus wma aiff',
     video: 'mp4 m4v mov webm mkv avi mpeg mpg flv wmv 3gp',
     text: 'txt text md markdown log tsv csv tex rst org',
@@ -44,6 +44,8 @@ export const mimeFor = (n: string) =>
     ({
       jpg: 'image/jpeg',
       jpeg: 'image/jpeg',
+      heic: 'image/heic',
+      heif: 'image/heif',
       gif: 'image/gif',
       webp: 'image/webp',
       png: 'image/png',

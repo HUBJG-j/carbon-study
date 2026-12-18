@@ -15,15 +15,21 @@ import {
   Workflow,
 } from 'lucide-react'
 import type { Course } from '../shared.ts'
-import { kindTitles, mainThread, modeTitles, teacherTag, type Graph, type LessonNode } from '../lesson.ts'
+import {
+  kindTitles,
+  pageList,
+  mainThread,
+  modeTitles,
+  teacherTag,
+  type Graph,
+  type LessonNode,
+} from '../lesson.ts'
 import { api, Heading, Modal, NoCourse, SelectCourse, useLab, when } from './ui.tsx'
 import Rich from './Markdown.tsx'
 import { ResourcePanel } from './Research.tsx'
 import './flow.css'
 
-export function photoURL(c: Course, session: string, image: string) {
-  return '/api/classroom/photo/' + [c.id, c.branch, session, image].map(encodeURIComponent).join('/')
-}
+import { PageGallery } from './PhotoPages.tsx'
 const statuses: Record<string, string> = {
   live: '进行中',
   ended: '已结束',
@@ -122,6 +128,7 @@ function Lane({
                     <time>{when(n.at).split(' ').at(-1)}</time>
                   </span>
                   <span className="flow-text">{preview(n.text) || '图片作答'}</span>
+                  {n.image && <small>附图 {pageList(n).length} 页</small>}
                   {!!n.workspace?.files.length && (
                     <small>已存文件 · {n.workspace.files.map((f) => f.name).join('，')}</small>
                   )}
@@ -332,6 +339,13 @@ export function FlowBoard({ course: c, locate }: { course: Course; locate?: (nod
           size="wide"
         >
           <Rich text={detail.text} />
+          {detail.image && (
+            <PageGallery
+              course={c}
+              session={detail.mode === 'assist' ? 'assist' : detail.session}
+              ids={pageList(detail)}
+            />
+          )}
           {detail.workspace && <ResourcePanel course={c} record={detail.workspace} />}
           {detail.minutes != null && (
             <p className="mt">

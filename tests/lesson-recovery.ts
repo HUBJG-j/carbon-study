@@ -11,7 +11,8 @@ import { mockHost } from './lesson-fixture.ts'
 import { graph } from '../server/flow.ts'
 import { verifyRestore } from '../server/backup.ts'
 import { photo, uploadPhoto } from '../server/photos.ts'
-import { report } from '../lesson.ts'
+import { report, pageList } from '../lesson.ts'
+import { pageSamples } from './page-samples.ts'
 import { visibleDoc, writeMirror } from '../server/resources.ts'
 const cfg = config()
 assert(
@@ -109,7 +110,10 @@ try {
     await action('branch', { anchor: { node: book[0].question.id, quote: '斜率' }, image: picture })
   ).thread
   await action('send', { thread, text: '图片追问' })
-  const draft = await action('draft', { question: book[0].question.id, text: 'B' })
+  const images: string[] = []
+  for (const data of (await pageSamples()).pages)
+    images.push((await uploadPhoto(d, { ...scope, data })).image)
+  const draft = await action('draft', { question: book[0].question.id, text: 'B', images })
   const cp = d.edit({ op: 'checkpoint', revision: d.rev(), course, label: '批改前' }).head!
   await bk.initialize(randomKey())
   await bk.run()
@@ -117,7 +121,7 @@ try {
   assert(initial && bk.state().phase === '已验证恢复')
   await action('send', {
     answers: [
-      { id: book[0].question.id, text: 'B', version: draft.version },
+      { id: book[0].question.id, text: 'B', images, version: draft.version },
       { id: book[1].question.id, text: '6' },
     ],
   })
@@ -143,6 +147,15 @@ try {
       assert.equal(hash(photo(restored, record, session, picture).bytes), picture)
       assert.equal(restored.kv('lesson-allow:' + branch + ':' + session, null), null)
       assert.equal(grade.earned, snapshot === initial ? 0 : 7)
+      for (const id of images) assert.equal(hash(photo(restored, record, session, id).bytes), id)
+      if (snapshot === initial)
+        assert.deepEqual(
+          pageList(
+            JSON.parse(restored.get('SELECT body FROM lesson_drafts WHERE branch=?', record.branch)!.body),
+          ),
+          images,
+        )
+      else assert.deepEqual(pageList(flow.nodes.find((n) => n.kind === 'answer')), images)
       if (snapshot === latest) {
         const recordNode = flow.nodes.find((n) => n.workspace?.files.length)
         assert(recordNode?.workspace?.files[0])
@@ -186,7 +199,7 @@ try {
     }
   }
   console.log(
-    'PASS: recovered two independently verified encrypted snapshots, original hash, photo bytes, draft, branching, graph, grades and cleared authorizations.',
+    'PASS: recovered two independently verified encrypted snapshots, original hash, ordered multi-page photo bytes, draft, branching, graph, grades and cleared authorizations.',
     key,
   )
 } finally {

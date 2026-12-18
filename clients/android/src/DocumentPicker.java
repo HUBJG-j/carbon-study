@@ -26,6 +26,8 @@ final class DocumentPicker {
     private Uri photo;
     private String saving,auth;
     private URI origin;
+    private int proxyPort;
+    void proxy(int port){proxyPort=port;}
     DocumentPicker(Activity a){activity=a;}
     private void toast(String s){Toast.makeText(activity,s,Toast.LENGTH_LONG).show();}
 
@@ -86,9 +88,10 @@ final class DocumentPicker {
                     &&!(activity.getPackageName()+".capture").equals(output.getAuthority())) {
                 final String item=saving, cookie=auth;
                 final URI host=origin;
+                final int port=proxyPort;
                 final Context context=activity.getApplicationContext();
                 new Thread(()->{
-                    boolean ok=save(context,output,host,item,cookie);
+                    boolean ok=save(context,output,host,item,cookie,port);
                     activity.runOnUiThread(()->toast(ok?"已保存到所选位置。":"下载中断，文件可能不完整。请核对连接和配对状态。"));
                 },"CML-file-save").start();
             }
@@ -130,11 +133,13 @@ final class DocumentPicker {
             activity.startActivityForResult(intent,SAVE);
         }catch(Exception e){cancel();toast("找不到可保存文件的位置。");}
     }
-    private static boolean save(Context ctx,Uri out,URI host,String url,String cookie){
+    private static boolean save(Context ctx,Uri out,URI host,String url,String cookie,int port){
         if(!Endpoint.download(host,url)||cookie==null)return false;
         HttpsURLConnection c=null;
         try{
-            c=(HttpsURLConnection)new URL(url).openConnection();
+            if(port<1||port>65535)return false;
+            java.net.Proxy proxy=new java.net.Proxy(java.net.Proxy.Type.HTTP,new java.net.InetSocketAddress("127.0.0.1",port));
+            c=(HttpsURLConnection)new URL(url).openConnection(proxy);
             c.setInstanceFollowRedirects(false);c.setUseCaches(false);
             c.setConnectTimeout(18000);c.setReadTimeout(90000);
             c.setRequestProperty("Cookie",cookie);

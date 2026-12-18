@@ -21,7 +21,8 @@ import {
   permissions,
 } from './resources.ts'
 import { noAccess, type WorkspaceRecord, type Evidence } from '../ai-access.ts'
-import { photo } from './photos.ts'
+import { photo, pageIds, checkPages } from './photos.ts'
+import { prepareDelivery, checkDelivery, deliveryBytes, pageProtocol, type Delivery } from './pages.ts'
 import { layers, type Course, type Layer } from '../shared.ts'
 const agents = ['codex', 'dsh', 'antigravity']
 export const names: Record<string, string> = {
@@ -95,7 +96,7 @@ export class Mesh {
       this.launch()
       this.init = this.rpc('initialize', {
         protocolVersion: '2025-06-18',
-        clientInfo: { name: 'carbon-model-lab', version: '2.2.0' },
+        clientInfo: { name: 'carbon-model-lab', version: '3.0.0' },
         capabilities: {},
       }).then(() => {
         this.proc?.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
@@ -187,7 +188,7 @@ export class Teaching {
     // If the host stopped between writing a temporary bridge image and the receipt,
     // only remove files attributable to this library's finished/reviewed turns.
     for (const turn of lab.all<Turn>(
-      "SELECT j.* FROM jobs j JOIN lesson_turns t ON t.id=j.id JOIN kv ON kv.k='turn:'||j.id WHERE j.agent='codex' AND j.status IN ('completed','review') AND json_extract(kv.v,'$.lesson.image') IS NOT NULL",
+      "SELECT j.* FROM jobs j JOIN kv ON kv.k='turn:'||j.id WHERE j.agent IN ('codex','dsh','antigravity') AND j.status IN ('completed','review') AND (json_extract(kv.v,'$.delivery') IS NOT NULL OR json_extract(kv.v,'$.lesson.image') IS NOT NULL)",
     ))
       this.cleanupPhoto(turn)
     this.timer = setInterval(() => this.poll(), 4000)
@@ -372,9 +373,29 @@ export class Teaching {
       visible,
       task,
     )
-    const personal = { ...info, workspace: sampled }
+    const images = pageIds(selection)
+    if (images.length) {
+      check(selection.branch === c.branch, '课程分支已改变，未发送照片', 409)
+      checkPages(d, c, 'assist', images)
+      const chosen = await this.classroom.select(selection)
+      check(chosen.vision, '请选择明确支持图片的模型，未发送问题')
+    }
+    const personal = {
+      ...info,
+      workspace: sampled,
+      ...(images.length
+        ? { picture: { images, model: selection.model || '', agent: selection.agent, mode: '按页序附图' } }
+        : {}),
+    }
     const proof = hash(promptFor(personal, visible, question))
-    return { info: personal, refs: visible, proof, access: permissions(permit) }
+    return {
+      info: personal,
+      refs: visible,
+      proof,
+      access: permissions(permit),
+      images,
+      model: images.length ? selection.model : undefined,
+    }
   }
   async start(a: Row) {
     const job = txt(a.researchJob, 64)
@@ -402,7 +423,8 @@ export class Teaching {
     check(agents.includes(agent) || provider, '所选助手未配置')
     check(!d.get('SELECT archived FROM courses WHERE id=?', c.id)?.archived, '请先恢复课程')
     const permit = authorize(d, c, a.access)
-    const { info, refs, proof } = await this.prepare(c, task, question, chosen, a.anchor, a)
+    const { info, refs, proof, images, model } = await this.prepare(c, task, question, chosen, a.anchor, a)
+    const delivery = prepareDelivery('assist', agent, images, model)
     if (a.proof != null) check(a.proof === proof, '资料或进度在预览后发生变化，请重新预览', 409)
     const id = uid()
     let sources: Evidence[] = [],
@@ -421,6 +443,8 @@ export class Teaching {
         prior &&
           prior.question === question &&
           prior.task === task &&
+          JSON.stringify(meta.delivery?.ids || []) === JSON.stringify(images) &&
+          (meta.delivery?.model || '') === (model || '') &&
           c.entries.includes(meta.answerId) &&
           record?.requests?.length &&
           a.confirmTools === true,
@@ -455,7 +479,9 @@ export class Teaching {
       '发送前资料目录已变化，请重新预览',
       409,
     )
-    const prompt = promptFor({ ...info, workspace }, refs, question)
+    const prompt = [pageProtocol(delivery), promptFor({ ...info, workspace }, refs, question)]
+      .filter(Boolean)
+      .join('\n')
     d.tx(() => {
       const fresh = d.course(c.id)
       check(fresh.head === c.head && fresh.branch === c.branch, '当前档案已变化，请核对后再发送', 409)
@@ -486,11 +512,13 @@ export class Teaching {
         role: 'user',
         layer: '原始',
         text: question,
+        images,
         confirmed: true,
         source: chosen.map((v) => 'file:' + v),
         agent,
       })
       d.set('turn:' + id, {
+        delivery,
         workspace: resourceMeta(workspace, permit, depth),
         scheduleDay: info.schedule.today,
         basis: c.head,
@@ -562,12 +590,19 @@ export class Teaching {
     const d = this.d,
       j = this.job(id)
     try {
-      const lesson = d.kv<Row>('turn:' + id, {}).lesson
+      const meta = d.kv<Row>('turn:' + id, {}),
+        lesson = meta.lesson
+      const delivery = meta.delivery as Delivery | undefined
       const teacher = lesson?.teacher
-      const image =
-        lesson?.image && teacher?.vision
-          ? photo(d, this.toCourse(j), lesson.session, lesson.image).bytes
-          : undefined
+      let images: Buffer[] = []
+      if (delivery) {
+        const course = this.toCourse(j)
+        const original = delivery.ids.map((sha) => photo(d, course, delivery.session, sha).bytes)
+        images = delivery.codes.length ? await deliveryBytes(delivery, original) : original
+        if (this.closed) return
+        delivery.digests = images.map(hash)
+        d.set('turn:' + id, { ...meta, delivery })
+      }
       if (provider) {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' }
         if (provider.keySet) headers.Authorization = 'Bearer ' + (await this.vault.read(provider.id))
@@ -579,13 +614,13 @@ export class Teaching {
             messages: [
               {
                 role: 'user',
-                content: image
+                content: images.length
                   ? [
                       { type: 'text', text: prompt },
-                      {
+                      ...images.map((image) => ({
                         type: 'image_url',
                         image_url: { url: 'data:image/png;base64,' + image.toString('base64') },
-                      },
+                      })),
                     ]
                   : prompt,
               },
@@ -612,9 +647,21 @@ export class Teaching {
         goal: 'CML 课程接力教学',
         acceptance: '按当前学习分支返回可读解答与后续学习建议',
       }
+      if (delivery && images.length) {
+        check(
+          path.relative(path.resolve(cwd), fs.realpathSync.native(cwd)) === '',
+          '课堂发送目录不能使用链接',
+        )
+        args.sandbox = 'read-only'
+        if (j.agent === 'codex' && images.length === 1) args.lessonImage = delivery.files[0]
+        else args.lessonImages = delivery.files
+        if (delivery.model) args.model = delivery.model
+        for (let i = 0; i < images.length; i++)
+          fs.writeFileSync(path.join(cwd, delivery.files[i]), images[i], { flag: 'wx', mode: 0o600 })
+      }
       if (j.parentJobId) args.parentJobId = j.parentJobId
       if (j.agent === 'antigravity') {
-        args.model = teacher?.model || 'pro'
+        args.model = teacher?.model || delivery?.model || 'pro'
         args.title = 'CML · 课程教学'
         if (j.native) args.conversationId = j.native
       }
@@ -623,17 +670,15 @@ export class Teaching {
         args.sandbox = 'read-only'
         if (teacher?.model) args.model = teacher.model
         if (teacher?.effort) args.effort = teacher.effort
-        if (image) {
-          args.lessonImage = 'lesson-' + id + '.png'
-          fs.writeFileSync(path.join(cwd, args.lessonImage), image, { flag: 'wx' })
-        }
         if (j.native) args.sessionId = j.native
       }
       const r = await this.mesh.call('ask_' + j.agent, args)
       if (this.closed) return
       this.receive(j, r)
     } catch (e) {
-      if (!this.closed) this.review(id, (e as Error).message)
+      if (!this.closed) {
+        this.review(id, (e as Error).message)
+      }
     }
   }
   turnDirectory(j: Turn, lesson?: Row) {
@@ -646,26 +691,30 @@ export class Teaching {
     )
   }
   cleanupPhoto(j: Turn) {
-    if (j.agent !== 'codex') return
-    const lesson = this.d.kv<Row>('turn:' + j.id, {}).lesson
-    if (!lesson?.image || !lesson.teacher?.vision) return
-    if (
-      ![j.course, j.branch, j.id, lesson.session].every(
-        (v) => typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v),
-      ) ||
-      !/^(?:main|[a-f0-9-]{36})$/.test(lesson.thread)
-    )
+    if (!agents.includes(j.agent)) return
+    const meta = this.d.kv<Row>('turn:' + j.id, {}),
+      lesson = meta.lesson
+    if (![j.course, j.branch, j.id].every((v) => /^[a-f0-9-]{36}$/.test(v))) return
+    if (lesson && (!/^[a-f0-9-]{36}$/.test(lesson.session) || !/^(main|[a-f0-9-]{36})$/.test(lesson.thread)))
       return
-    const temp = path.join(this.turnDirectory(j, lesson), 'lesson-' + j.id + '.png')
-    try {
-      if (
-        fs.existsSync(temp) &&
-        fs.lstatSync(temp).isFile() &&
-        fs.realpathSync(temp) === path.resolve(temp) &&
-        hash(fs.readFileSync(temp)) === lesson.image
-      )
-        fs.unlinkSync(temp)
-    } catch {}
+    const delivery = meta.delivery as Delivery | undefined
+    const files = delivery?.files ?? (lesson?.image ? ['lesson-' + j.id + '.png'] : [])
+    const digests = delivery?.digests ?? [lesson?.image]
+    for (const [i, name] of files.entries()) {
+      if (!/^lesson-[a-f0-9-]{36}\.png$/.test(name)) continue
+      const temp = path.join(this.turnDirectory(j, lesson), name)
+      try {
+        const st = fs.lstatSync(temp)
+        if (
+          st.isFile() &&
+          st.nlink === 1 &&
+          st.size <= 6 * 1024 * 1024 &&
+          fs.realpathSync.native(temp) === path.resolve(temp) &&
+          hash(fs.readFileSync(temp)) === digests[i]
+        )
+          fs.unlinkSync(temp)
+      } catch {}
+    }
   }
   review(id: string, reason: string) {
     this.cleanupPhoto(this.job(id))
@@ -710,6 +759,15 @@ export class Teaching {
   complete(j: Turn, reply: string) {
     if (this.closed) return
     const d = this.d
+    if (this.job(j.id).status === 'completed') return
+    const delivery = d.kv<Row>('turn:' + j.id, {}).delivery
+    try {
+      checkDelivery(delivery, reply)
+    } catch (e) {
+      d.run("UPDATE jobs SET reply=? WHERE id=? AND status!='completed'", reply.slice(0, 220000), j.id)
+      this.review(j.id, (e as Error).message)
+      return
+    }
     d.tx(() => {
       if (this.job(j.id).status === 'completed') return
       const c = this.toCourse(j),
@@ -759,6 +817,8 @@ export class Teaching {
                 agent: j.agent,
                 task: j.task,
                 question: j.question,
+                images: meta.delivery?.ids,
+                model: meta.delivery?.model,
                 access,
                 materials: meta.refs
                   .map((r: Row) => r.version)

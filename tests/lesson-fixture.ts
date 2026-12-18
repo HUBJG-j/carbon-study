@@ -82,6 +82,10 @@ export function mockHost(teach: Teaching, auto = false) {
     calls.push({ name, args, id })
     if (!auto) return { status: 'running', jobId: id }
     const state = JSON.parse(args.prompt.split('教学状态与本轮输入：').at(-1))
+    const received = args.lessonImages
+      ? teach.d.kv<Row>('turn:' + teach.d.get('SELECT id FROM jobs ORDER BY rowid DESC LIMIT 1')!.id, {})
+          .delivery?.codes
+      : undefined
     const response = state.anchor
       ? {
           answer: '从原式看，横坐标多 1，纵坐标就多 2。这是变化的快慢。',
@@ -97,7 +101,7 @@ export function mockHost(teach: Teaching, auto = false) {
       jobId: id,
       sessionId: args.sessionId || uid(),
       targetId: args.taskId || uid(),
-      reply: JSON.stringify(response),
+      reply: JSON.stringify({ ...response, ...(received ? { seenPages: received } : {}) }),
     }
   }
   return calls

@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { Lab, base, check, defaultPython, hash, txt, Problem, type Row } from './core.ts'
 import { events, courseGuard } from './flow.ts'
 import type { Course } from '../shared.ts'
+import { maxPages, pageList } from '../lesson.ts'
 
 function decode(d: Lab, data: string, ocr: boolean) {
   return new Promise<{ data: string; text: string }>((resolve, reject) => {
@@ -43,12 +44,13 @@ const key = (branch: string, session: string, digest: string) =>
 export function photo(d: Lab, c: Course, session: string, digest: string) {
   check(/^[a-f0-9]{64}$/.test(digest), '课堂图片编号无效')
   const pending = d.kv<{ text: string; ocr: boolean } | null>(key(c.branch, session, digest), null)
-  const visible = pending ? [] : events(d, c).filter((n) => n.session === session)
+  const visible = pending || session === 'assist' ? [] : events(d, c).filter((n) => n.session === session)
   check(
     pending ||
-      visible.some((n) => n.image === digest) ||
+      (session === 'assist' && d.memories(c).some((m) => m.role === 'user' && m.images?.includes(digest))) ||
+      visible.some((n) => pageList(n).includes(digest)) ||
       d.get(
-        "WITH RECURSIVE allowed(version) AS (SELECT json_extract(body,'$.version') FROM lesson_drafts WHERE branch=? AND session=? UNION SELECT value FROM json_each(?) UNION SELECT h.prev FROM lesson_draft_history h JOIN allowed a ON h.version=a.version WHERE h.prev IS NOT NULL AND h.course=?) SELECT 1 FROM lesson_draft_history h JOIN allowed a ON a.version=h.version WHERE h.course=? AND h.session=? AND json_extract(h.body,'$.image')=? LIMIT 1",
+        "WITH RECURSIVE allowed(version) AS (SELECT json_extract(body,'$.version') FROM lesson_drafts WHERE branch=? AND session=? UNION SELECT value FROM json_each(?) UNION SELECT h.prev FROM lesson_draft_history h JOIN allowed a ON h.version=a.version WHERE h.prev IS NOT NULL AND h.course=?) SELECT 1 FROM lesson_draft_history h JOIN allowed a ON a.version=h.version WHERE h.course=? AND h.session=? AND (json_extract(h.body,'$.image')=? OR EXISTS (SELECT 1 FROM json_each(h.body,'$.images') WHERE value=?)) LIMIT 1",
         c.branch,
         session,
         JSON.stringify(visible.flatMap((n) => (n.draftVersion ? [n.draftVersion] : []))),
@@ -56,19 +58,21 @@ export function photo(d: Lab, c: Course, session: string, digest: string) {
         c.id,
         session,
         digest,
+        digest,
       ),
     '本路线没有这张课堂图片',
     404,
   )
   const img = d.get('SELECT data FROM lesson_media WHERE hash=?', digest)
   check(img, '找不到这张课堂图片', 404)
+  check(hash(img.data) === digest, '课堂图片校验失败，未读取')
   return { bytes: Buffer.from(img.data), text: pending?.text || '', ocr: pending?.ocr || false }
 }
 export async function uploadPhoto(d: Lab, a: Row) {
   const c = courseGuard(d, a),
     session = txt(a.session, 64, true)
   check(
-    events(d, c).some((n) => n.id === session && n.kind === 'open'),
+    session === 'assist' || events(d, c).some((n) => n.id === session && n.kind === 'open'),
     '课堂不存在',
     404,
   )
@@ -85,6 +89,25 @@ export async function uploadPhoto(d: Lab, a: Row) {
     d.contentChanged()
   })
   return { image: digest, text: clean.text }
+}
+export function pageIds(input: Row) {
+  const value = input.images ?? (input.image ? [input.image] : [])
+  check(
+    Array.isArray(value) &&
+      value.length <= maxPages &&
+      value.every((v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)),
+    '每次最多提交 12 张有效图片',
+  )
+  check(!input.image || input.image === value[0], '首页和照片顺序不一致，请重新预览')
+  return value as string[]
+}
+export function checkPages(d: Lab, c: Course, session: string, images: string[]) {
+  check(images.length <= maxPages, '本次合计最多 12 张，请减少附图后再提交')
+  let total = 0
+  for (const id of images) {
+    total += photo(d, c, session, id).bytes.length
+    check(total <= 40 * 1024 * 1024, '总图片不能超过 40 MB，请裁剪过大的照片')
+  }
 }
 export async function readPhoto(d: Lab, c: Course, session: string, digest: string) {
   const data = photo(d, c, session, digest)

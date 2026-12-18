@@ -31,12 +31,16 @@ public final class ClassroomActivity extends Activity {
     private WebChromeClient.CustomViewCallback videoCallback;
     private URI home;
     private DocumentPicker documents;
+    private PrivateNetwork privateNetwork;
+    private int connectingGeneration,privatePort;
+    private String networkState="";
     private boolean failed,opening;
     private final Runnable timeout=()->{
         if(opening&&page!=null)offline("连接超时","请确认 Tailscale 已连接、电脑没有休眠，再试一次。");
     };
     @Override protected void onCreate(Bundle saved){
         super.onCreate(saved);
+        privateNetwork=new PrivateNetwork(this);
         documents=new DocumentPicker(this);
         CaptureProvider.clearOld(this);
         root=new FrameLayout(this);
@@ -56,7 +60,7 @@ public final class ClassroomActivity extends Activity {
         URI stored=Endpoint.origin(getSharedPreferences(PREFS,MODE_PRIVATE).getString("home",null));
         URI suggestion=suggested(getIntent());
         if(suggestion!=null&&!suggestion.equals(stored))setup(suggestion.toString(),"请核对地址。只有下方地址与你电脑的「手机连接」完全一致时才继续。");
-        else if(stored==null)setup("","请先在手机打开 Tailscale，与电脑连接同一个私人网络。");
+        else if(stored==null)setup("","首次通过 Tailscale 授权，之后应用会自动连接。无需关闭你正在使用的 VPN。");
         else connect(stored);
     }
     private URI suggested(Intent i){
@@ -121,7 +125,8 @@ public final class ClassroomActivity extends Activity {
         spacer(panel,24);
     }
     private void setup(String address,String note){
-        stopPage();
+        ++connectingGeneration;privateNetwork.cancel();
+        stopPage();privatePort=0;
         root.removeAllViews();panel=null;
         overlay("连接你的训练台",note);
         panel.addView(text("电脑端私人地址",14,INK,true),row(-2));
@@ -168,13 +173,14 @@ public final class ClassroomActivity extends Activity {
     }
     private void menu(){
         if(home==null)return;
-        String[] items={"回到今日训练","重新连接","更换电脑","清除本机配对信息","取消"};
+        String[] items={"回到今日训练","重新连接","更换电脑","清除本机配对信息","退出本应用的私网","取消"};
         new AlertDialog.Builder(this).setTitle("碳基小模型训练台").setItems(items,(dlg,k)->{
             if(k==0&&page!=null)page.evaluateJavascript("window.dispatchEvent(new Event('cml:today',{cancelable:true}))",ok->{
                 if("true".equals(ok)&&page!=null)page.loadUrl(home+"#today");
             });
             if(k==1)confirmReload();
             if(k==2)confirmSwitch(null);
+            if(k==4)logoutNetwork();
             if(k==3)new AlertDialog.Builder(this).setTitle("清除本机配对信息？")
                 .setMessage("将退出并清除本机连接信息。主库不受影响。请在电脑设置中撤销不再使用的设备。")
                 .setNegativeButton("取消",null).setPositiveButton("清除",(dialog,which)->{
@@ -197,8 +203,64 @@ public final class ClassroomActivity extends Activity {
             old.destroy();
         }
     }
-    @SuppressLint("SetJavaScriptEnabled")
+    private void logoutNetwork(){
+        new AlertDialog.Builder(this).setTitle("退出本应用的私网？").setMessage("请先保存输入。将断开此安装的私网连接，不改变其他应用或电脑主库。")
+          .setNegativeButton("取消",null).setPositiveButton("退出",(dialog,which)->{
+             final URI previous=home;
+             privateNetwork.logout((s,u,p,r)->{
+               if(!"stopped".equals(s)){toast("未能确认退出，请联网后重试。");if(previous!=null)connect(previous);return;}
+               getSharedPreferences(PREFS,MODE_PRIVATE).edit().clear().apply();
+               setup(previous==null?"":previous.toString(),"已退出，重新连接时需要本人授权。");
+             });
+          }).show();
+    }
     private void connect(URI origin){
+        if(origin==null)return;
+        final int seq=++connectingGeneration;
+        stopPage();home=origin;failed=false;privatePort=0;
+        root.removeAllViews();panel=null;networkState="";
+        overlay("正在连接私人网络","只为训练台建立连接。不需要切换系统 VPN。");
+        privateNetwork.connect(origin,(status,login,port,route)->{
+            if(seq!=connectingGeneration||isDestroyed())return;
+            if("ready".equals(status)&&port>0){
+                final String label="  CML   ·   "+("direct".equals(route)?"点对点连接":"relay".equals(route)?"加密中转":"私人连接");
+                if(port==privatePort){if(state!=null)state.setText(label);return;}
+                privatePort=port;
+                PrivateNetwork.bind(port,()->{
+                    if(seq!=connectingGeneration||isDestroyed())return;
+                    documents.proxy(port);
+                    showPage(origin);
+                },()->{if(seq==connectingGeneration)offline("请更新 Android System WebView","当前浏览器内核不支持独立私网连接。请更新系统 WebView 后重试。");});
+                return;
+            }
+            if(page!=null){
+                if(state!=null)state.setText("  CML   ·   私网重连中");
+                if(!"authorize".equals(status)&&!"approval".equals(status))return;
+            }
+            String signature=status+login;
+            if(signature.equals(networkState))return;
+            networkState=signature;
+            String desc="正在等待私网连接。电脑须开机并连接同一 Tailscale 网络。";
+            if(status.equals("authorize"))desc="请在 Tailscale 官方页面授权本应用。完成后回到这里，原有 VPN 可保持开启。";
+            if(status.equals("approval"))desc="请在 Tailscale 管理页批准这个新设备，再返回训练台。";
+            if(status.equals("no-peer"))desc="已加入私网，尚未发现目标电脑。请确认设备地址和登录的网络。";
+            if(status.equals("timeout")||status.equals("failed")||status.equals("storage"))desc="私人连接暂时不可用。请确认网络和本机存储空间，再重新连接。";
+            overlay("训练台 · 私人连接",desc);
+            if(status.equals("authorize")&&Endpoint.login(login)){
+                panel.addView(button("登录 Tailscale",true,()->{
+                    try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(login)).addCategory(Intent.CATEGORY_BROWSABLE));}
+                    catch(ActivityNotFoundException ex){toast("未找到可用的系统浏览器。");}
+                }),row(52));
+                spacer(panel,10);
+            }
+            panel.addView(button("重新连接",false,()->connect(origin)),row(48));
+            spacer(panel,10);
+            panel.addView(button("核对电脑地址",false,()->setup(origin.toString(),"请输入电脑上显示的私人地址。")),row(48));
+            if(!"authorize".equals(status)){spacer(panel,10);panel.addView(button("退出本应用的私网",false,this::logoutNetwork),row(46));}
+        });
+    }
+    @SuppressLint("SetJavaScriptEnabled")
+    private void showPage(URI origin){
         stopPage();home=origin;failed=false;opening=true;
         root.removeAllViews();panel=null;
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
@@ -230,7 +292,7 @@ public final class ClassroomActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSafeBrowsingEnabled(true);settings.setMediaPlaybackRequiresUserGesture(true);
-        settings.setUserAgentString(settings.getUserAgentString()+" CMLAndroid/2.1.0");
+        settings.setUserAgentString(settings.getUserAgentString()+" CMLAndroid/3.0.0");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(current,false);
         current.setDownloadListener((url,ua,disposition,mime,length)->documents.download(origin,url,disposition,mime));
@@ -333,7 +395,7 @@ public final class ClassroomActivity extends Activity {
         super.onActivityResult(req,result,data);
         documents.result(req,result,data);
     }
-    @Override protected void onPause(){if(page!=null){page.onPause();CookieManager.getInstance().flush();}super.onPause();}
-    @Override protected void onResume(){super.onResume();if(page!=null)page.onResume();}
-    @Override protected void onDestroy(){stopPage();super.onDestroy();}
+    @Override protected void onPause(){privateNetwork.pause();if(page!=null){page.onPause();CookieManager.getInstance().flush();}super.onPause();}
+    @Override protected void onResume(){super.onResume();privateNetwork.resume();if(page!=null)page.onResume();}
+    @Override protected void onDestroy(){++connectingGeneration;privateNetwork.destroy();stopPage();super.onDestroy();}
 }

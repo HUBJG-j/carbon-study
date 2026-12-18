@@ -6,16 +6,17 @@ import path from 'node:path'
 import { createServer } from 'node:http'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createApp } from '../server/app.ts'
-import { uid, type Row } from '../server/core.ts'
+import { uid, hash, type Row } from '../server/core.ts'
 import { context, invoke } from '../server/tools.ts'
 import { events, graph } from '../server/flow.ts'
 import { photo, uploadPhoto } from '../server/photos.ts'
 import { exportRoute, teachingNotes } from '../server/export.ts'
 import { makeStage, verifyRestore } from '../server/backup.ts'
-import { selectedTeacher, report, type LessonNode } from '../lesson.ts'
+import { selectedTeacher, report, pageList, type LessonNode } from '../lesson.ts'
 import { mockHost, sample, feedback } from './lesson-fixture.ts'
 import { listenFixture } from './listen.ts'
 import { dayKey, dayAdd } from '../shared.ts'
+import { pageSamples } from './page-samples.ts'
 
 const png =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
@@ -115,6 +116,144 @@ async function setup(t: TestContext) {
     task,
   }
 }
+async function preparedPages(t: TestContext) {
+  const ctx = await setup(t)
+  const sample = await pageSamples()
+  const images: string[] = []
+  await ctx.open()
+  const original = ctx.c().head
+  for (const data of sample.pages) images.push((await uploadPhoto(ctx.d, { ...ctx.base(), data })).image)
+  const delivery = (id: string) => ctx.d.kv<Row>('turn:' + id, {}).delivery
+  const ready = async (id: string) => {
+    for (let i = 0; i < 150 && ctx.teach.job(id).status === 'submitting'; i++) await wait(30)
+    assert.equal(ctx.teach.job(id).status, 'running', ctx.teach.job(id).detail)
+    return delivery(id)
+  }
+  return { ...ctx, images, ready, sample, original }
+}
+test('three pages remain ordered through draft edits, resource continuation, grading and route restore', async (t) => {
+  const { images, ready, c, d, base, send, execute, complete, calls, view, original, fork } =
+    await preparedPages(t)
+  complete(await send('先出题'), {
+    answer: '请拍下完整解题过程。',
+    questions: [{ no: '3', kind: 'photo', text: '计算', points: 7 }],
+  })
+  const question = view().nodes.find((n) => n.kind === 'exercise')!
+  fs.writeFileSync(d.where('workspaces', 'shared', '提示.txt'), '关注初值')
+  await execute('access', { access: { files: true }, confirm: true })
+  const before = await execute('draft', {
+    question: question.id,
+    text: '我算了三页',
+    images: [images[1], images[0]],
+  })
+  const draft = await execute('draft', {
+    question: question.id,
+    text: '我算了三页',
+    images,
+    version: before.version,
+  })
+  assert.deepEqual(pageList(view().drafts[0]), images)
+  const args = { answers: [{ id: question.id, text: draft.text, images, version: draft.version }] }
+  const posted = await send('', args)
+  await assert.rejects(send('', args), /等待|执行|进行|提交|更改/)
+  const first = await ready(posted)
+  const firstFiles = calls.at(-1)!.args.lessonImages
+  assert.equal(firstFiles.length, 3)
+  assert(firstFiles.every((name: string) => fs.existsSync(path.join(calls.at(-1)!.args.cwd, name))))
+  complete(posted, {
+    answer: '先核对讲义',
+    seenPages: first.codes,
+    requests: [{ op: 'read_file', path: '提示.txt' }],
+  })
+  assert(firstFiles.every((name: string) => !fs.existsSync(path.join(calls.at(-1)!.args.cwd, name))))
+  const next = await send('', { researchJob: posted, confirmTools: true })
+  const other = await ready(next)
+  assert.deepEqual(other.ids, images)
+  assert.equal(calls.at(-1)!.args.lessonImages.length, 3)
+  complete(next, {
+    answer: '已经检查完整三页。',
+    seenPages: other.codes,
+    grades: [{ no: '3', score: 6, feedback: '最后一页有笔误' }],
+  })
+  const postedNode = view().nodes.find((n) => n.kind === 'answer')!
+  assert.deepEqual(pageList(postedNode), images)
+  assert.equal(report(view().nodes).earned, 6)
+  assert.equal(view().nodes.filter((n) => n.kind === 'answer').length, 1)
+  assert.equal(view().nodes.filter((n) => n.kind === 'grade').length, 1)
+  const scope = base()
+  assert.equal(photo(d, c(), scope.session, images[2]).bytes.length > 0, true)
+  fork(original)
+  assert.throws(() => photo(d, c(), scope.session, images[2]), /没有/)
+  assert(!JSON.stringify(graph(d, c())).includes(images[2]))
+})
+test('missing, reordered or unreadable image receipts withhold grades and task changes; malformed input cannot trigger dispatch', async (t) => {
+  const { images, ready, send, complete, calls, view, teach, task, c, execute } = await preparedPages(t)
+  await assert.rejects(send('图片', { images: Array(13).fill(images[0]) }), /12/)
+  await assert.rejects(send('错图', { images, image: images[2] }), /顺序/)
+  await assert.rejects(send('错图', { images: [images[0], '../x'] }), /图片/)
+  assert.equal(calls.length, 0)
+  complete(await send('先出题'), {
+    answer: '提交照片',
+    questions: [{ no: '1', kind: 'photo', text: '求值', points: 10 }],
+  })
+  const q = view().nodes.find((n) => n.kind === 'exercise')!
+  const draft = await execute('draft', { question: q.id, images })
+  const id = await send('', { answers: [{ id: q.id, images, version: draft.version }] })
+  const delivery = await ready(id)
+  teach.receive(teach.job(id), {
+    status: 'completed',
+    reply: JSON.stringify({
+      answer: '已完成',
+      grades: [{ no: '1', score: 10, feedback: '不应生效' }],
+      seenPages: [delivery.codes[0], delivery.codes[2]],
+      taskUpdates: [{ task, status: 'completed', reason: '漏页' }],
+    }),
+  })
+  assert.equal(teach.job(id).status, 'review')
+  assert.match(teach.job(id).detail, /核实/)
+  assert.equal(c().tasks[0].done, 0)
+  assert.equal(report(view().nodes).graded, 0)
+  assert.deepEqual(pageList(view().nodes.find((n) => n.kind === 'answer')), images)
+  const other = await send('看不清时不要给分', { images })
+  const meta = await ready(other)
+  teach.receive(teach.job(other), {
+    status: 'completed',
+    reply: JSON.stringify({ seenPages: meta.codes, unreadablePages: [2], answer: '模糊' }),
+  })
+  assert.match(teach.job(other).detail, /第 2 页/)
+  assert.equal(report(view().nodes).graded, 0)
+})
+test('assist image proof binds all pages, selected teacher and branch; archives include the original ordered files', async (t) => {
+  const { sample, d, base, c, original, fork, task, teach, ready, calls, complete } = await preparedPages(t)
+  const images: string[] = []
+  for (const data of sample.pages)
+    images.push((await uploadPhoto(d, { ...base(), session: 'assist', data })).image)
+  const question = '读出三页条件',
+    agent = 'codex',
+    model = 'class-math'
+  const req = {
+    course: c().id,
+    head: c().head,
+    branch: c().branch,
+    agent,
+    model,
+    images,
+    task,
+    question,
+    materials: [],
+    confirm: true,
+  }
+  const preview = await teach.prepare(c(), task, question, [], undefined, req)
+  await assert.rejects(teach.start({ ...req, images: [...images].reverse(), proof: preview.proof }), /预览/)
+  const { id } = await teach.start({ ...req, proof: preview.proof })
+  const meta = await ready(id)
+  assert.equal(calls.at(-1)!.args.lessonImages.length, 3)
+  complete(id, { answer: '已逐页核实。', seenPages: meta.codes })
+  const node = graph(d, c()).nodes.find((n) => n.mode === 'assist' && n.kind === 'prompt')
+  assert.deepEqual(pageList(node), images)
+  fork(original)
+  assert.throws(() => photo(d, c(), 'assist', images[2]), /没有/)
+})
 test('explicit course permission, real model flags, structural scoring, redo, retest, task credit and current-route timeline', async (t) => {
   const { room, open, execute, calls, view, c, send, complete, d, initial, task } = await setup(t)
   await assert.rejects(open({ confirm: false }), /确认/)
@@ -351,6 +490,54 @@ test('waiting bounds, invalid structured output, model confirmation, stale or co
   assert.equal(calls.at(-1)!.args.effort, 'low')
   complete(fresh, { answer: '假分数', grades: [{ no: '1', score: 999, feedback: '不是本轮学生作答' }] })
   assert.equal(report(view().nodes).graded, 0)
+})
+test('compatible vision adapter actually transmits each distinct PNG in order in one HTTP request', async (t) => {
+  const { sample, images, send, teach, d, execute, view } = await preparedPages(t)
+  const calls: Row[] = []
+  const fixture = createServer((req, res) => {
+    let payload = ''
+    req.on('data', (b) => (payload += b))
+    req.on('end', () => {
+      const content = JSON.parse(payload).messages[0].content
+      calls.push(content)
+      const current = d.get('SELECT id FROM jobs ORDER BY rowid DESC LIMIT 1')!.id
+      const receipt = d.kv<Row>('turn:' + current, {}).delivery
+      res.setHeader('Content-Type', 'application/json')
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: { content: JSON.stringify({ answer: '全部图片已提交。', seenPages: receipt.codes }) },
+            },
+          ],
+        }),
+      )
+    })
+  })
+  const url = await listenFixture(fixture)
+  t.after(() => {
+    fixture.close()
+  })
+  const provider = await teach.configure({ label: '多图回环验证', model: 'local-photo', vision: true, url })
+  await execute('teacher', { agent: provider.id, model: 'local-photo', confirm: true, effort: '' })
+  const turn = await send('本次使用三张图片', { images })
+  for (let i = 0; i < 200 && teach.job(turn).status === 'submitting'; i++) await wait(40)
+  assert.equal(teach.job(turn).status, 'completed', teach.job(turn).detail)
+  assert.equal(calls.length, 1)
+  const data = calls[0]
+  assert.equal(data.length, 4)
+  assert.equal(data[0].type, 'text')
+  const meta = d.kv<Row>('turn:' + turn, {}).delivery
+  assert.deepEqual(meta.ids, images)
+  assert.equal(sample.pages.length, 3)
+  const received = data.slice(1).map((v: Row) => {
+    assert.equal(v.type, 'image_url')
+    assert(v.image_url.url.startsWith('data:image/png;base64,'))
+    return hash(Buffer.from(v.image_url.url.split(',')[1], 'base64'))
+  })
+  assert.deepEqual(received, meta.digests)
+  assert.equal(new Set(received).size, 3)
+  assert.equal(view().nodes.at(-1)?.text, '全部图片已提交。')
 })
 test('custom model receives only opted-in image and reasoning settings; private endpoints require pairing', async (t) => {
   const { app, d, teach, open, base, send, view } = await setup(t)

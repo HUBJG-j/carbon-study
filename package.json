@@ -1,8 +1,8 @@
 {
   "name": "carbon-study",
   "productName": "Carbon Model Lab",
-  "version": "2.2.0",
-  "nativeClientVersion": "2.1.0",
+  "version": "3.0.0",
+  "nativeClientVersion": "3.0.0",
   "type": "module",
   "private": true,
   "engines": {
@@ -28,6 +28,7 @@
     "katex": "^0.19.1",
     "lucide-react": "^0.562.0",
     "parse5": "^8.1.1",
+    "pngjs": "^5.0.0",
     "qrcode": "^1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -50,5 +51,6 @@
   },
   "overrides": {
     "katex": "$katex"
-  }
+  },
+  "desktopShellVersion": "2.1.0"
 }

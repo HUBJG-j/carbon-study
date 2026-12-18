@@ -30,7 +30,12 @@ import {
 } from './ui.tsx'
 import { teacherName } from './Archive.tsx'
 import { AccessPicker, ResourcePanel, lookupEvidence, jumpEvidence } from './Research.tsx'
+import { createPortal } from 'react-dom'
+import { PageGallery, PageTray } from './PhotoPages.tsx'
+import { PickPicture, type PictureTarget, pastePhoto } from './Picture.tsx'
+import { maxPages, type Endpoint } from '../lesson.ts'
 import { noAccess } from '../ai-access.ts'
+const Picture = lazy(() => import('./Picture.tsx'))
 const Rich = lazy(() => import('./Markdown.tsx'))
 const tools = [
   { id: 'codex', label: 'Codex' },
@@ -55,6 +60,32 @@ export function Teaching({ close }: { close: () => void }) {
     [fresh, reset] = useState(false),
     [check, review] = useState<Item | null>(null)
   const [health, healthSet] = useState<Item>({})
+  const [pages, setPages] = useState<string[]>([])
+  const [target, crop] = useState<PictureTarget>()
+  const [available, setEndpoints] = useState<Endpoint[]>([])
+  const [model, setModel] = useState('')
+  const pictures = available.find((v) => v.id === agent)?.models.filter((v) => v.image) || []
+  const attach = (file: File) => crop({ file })
+  useEffect(() => {
+    setPages([])
+    crop(undefined)
+    review(null)
+  }, [c?.id, c?.branch])
+  useEffect(() => {
+    setModel('')
+  }, [agent])
+  useEffect(() => {
+    if (!pages.length) return
+    let current = true
+    void api<Endpoint[]>('classroom/options')
+      .then((rows) => {
+        if (current) setEndpoints(rows)
+      })
+      .catch(() => {})
+    return () => {
+      current = false
+    }
+  }, [!!pages.length, agent])
   const [manual, setManual] = useState(false)
   const [access, grant] = useState(noAccess)
   useEffect(() => {
@@ -111,7 +142,10 @@ export function Teaching({ close }: { close: () => void }) {
   }, [c?.branch, c?.head])
   async function prepare(copy = false) {
     if (!c) return
-    const question = input.trim() || '请从上次学习结束的地方继续。'
+    if (copy && pages.length) throw Error('复制文字不会包含附图，请先移除照片或选择老师预览发送。')
+    if (pages.length && agent === 'codex' && !model) throw Error('请在照片上方选择本轮看图模型。')
+    const question =
+      input.trim() || (pages.length ? '请按页序讲解这些图片。' : '请从上次学习结束的地方继续。')
     const anchor =
       reading.current?.course === c.id &&
       reading.current?.branch === c.branch &&
@@ -125,6 +159,9 @@ export function Teaching({ close }: { close: () => void }) {
       materials: picked,
       anchor,
       agent,
+      images: pages,
+      branch: c.branch,
+      model: agent === 'dsh' ? '' : model || pictures[0]?.model || '',
       access,
     })
     if (copy) {
@@ -280,7 +317,10 @@ export function Teaching({ close }: { close: () => void }) {
                   <small>{when(m.at)}</small>
                 </div>
                 {m.role === 'user' ? (
-                  <div className="pre">{m.text}</div>
+                  <>
+                    <div className="pre">{m.text}</div>
+                    <PageGallery course={c} session="assist" ids={m.images || []} />
+                  </>
                 ) : (
                   <Suspense fallback={<div className="pre">{m.text}</div>}>
                     <Rich
@@ -437,7 +477,55 @@ export function Teaching({ close }: { close: () => void }) {
                 })}
               </div>
             )}
+            <div className="camera-strip">
+              <PickPicture attach={attach} camera label="辅助拍照" />
+              <PickPicture attach={attach} label="辅助附图" />
+              {pages.length && pictures.length && agent !== 'dsh' ? (
+                <select value={model} aria-label="辅助看图模型" onChange={(e) => setModel(e.target.value)}>
+                  {agent === 'codex' && <option value="">选择看图模型</option>}
+                  {pictures.map((m) => (
+                    <option key={m.model} value={m.model}>
+                      {m.model || '跟随原端'}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <small>{pages.length ? '请核对老师和图片' : '拍照或附图'}</small>
+              )}
+            </div>
+            <PageTray
+              ids={pages}
+              course={c}
+              session="assist"
+              change={setPages}
+              replace={(file, i) => crop({ file, replace: i, original: pages[i] })}
+              disabled={busy || isWorking}
+            />
+            {target &&
+              createPortal(
+                <Suspense fallback={null}>
+                  <Picture
+                    target={target}
+                    close={() => crop(undefined)}
+                    session="assist"
+                    course={c.id}
+                    branch={c.branch}
+                    vision
+                    save={async (id) => {
+                      const next = [...pages]
+                      if (target.replace != null) next[target.replace] = id
+                      else {
+                        if (next.length >= maxPages) throw Error('一次最多添加 12 张照片')
+                        next.push(id)
+                      }
+                      setPages(next)
+                    }}
+                  />
+                </Suspense>,
+                document.body,
+              )}
             <textarea
+              onPaste={(e) => pastePhoto(e, attach)}
               aria-label="向助手提问"
               rows={3}
               value={input}
@@ -473,7 +561,9 @@ export function Teaching({ close }: { close: () => void }) {
               </div>
               <button
                 className="primary"
-                disabled={!agent || busy || isWorking || !input.trim() || health[agent]?.disabled}
+                disabled={
+                  !agent || busy || isWorking || (!input.trim() && !pages.length) || health[agent]?.disabled
+                }
                 onClick={() => run(() => prepare())}
               >
                 <Send />
@@ -527,6 +617,14 @@ export function Teaching({ close }: { close: () => void }) {
                   {check.access?.network ? '联网请求需再核对网址或关键词。' : ''}不自动切换助手。
                 </p>
                 <div className="note">{check.question}</div>
+                {!!check.images?.length && (
+                  <>
+                    <b>
+                      将按顺序发送 {check.images.length} 张照片 {check.model ? ' · ' + check.model : ''}
+                    </b>
+                    <PageGallery course={c} session="assist" ids={check.images} />
+                  </>
+                )}
                 <div className="inline wrap">
                   <span className="tag">{check.info.shown} 条记忆</span>
                   {check.info.priorityMemory?.length > 0 && (
@@ -575,6 +673,7 @@ export function Teaching({ close }: { close: () => void }) {
                     run(async () => {
                       const { info, refs, ...send } = check
                       await api('teach', { ...send, confirm: true })
+                      setPages([])
                       review(null)
                       set('')
                       reset(false)

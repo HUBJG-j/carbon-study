@@ -282,7 +282,7 @@ export async function createApp(cfg: Config) {
       .header('Content-Length', buf.length)
     return buf
   })
-  const android = mountClients(app, cfg, () => tail)
+  const { android, ipad } = mountClients(app, cfg, () => tail)
   app.get('/api/health', async () => ({ ok: true, service: 'carbon-model-lab', version: platformVersion }))
   app.post('/api/local-stop', async (r) => {
     owner(r)
@@ -711,6 +711,7 @@ export async function createApp(cfg: Config) {
       research: rootList(d, true),
       tailURL: tail,
       android,
+      ipad,
       installQR: appLinks(tail)
         ? await QRCode.toDataURL(appLinks(tail)!.landing, { width: 260, margin: 2 })
         : '',

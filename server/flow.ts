@@ -165,6 +165,7 @@ function previousLearning(d: Lab, c: Course) {
       task: m.task,
       at: m.at,
       memory: m.id,
+      ...(m.images?.length ? { images: m.images, image: m.images[0], imageMode: 'original' as const } : {}),
       workspace: resource || undefined,
       sources: m.source,
       status: m.confirmed ? 'confirmed' : 'inferred',

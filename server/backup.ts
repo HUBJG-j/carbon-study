@@ -8,6 +8,16 @@ import { Lab, check, dbName, now, runtime, uid, Problem, hash, type Row } from '
 import { Vault } from './vault.ts'
 import { dayKey } from '../shared.ts'
 
+function verifyPages(row: Row, images: Set<string>) {
+  if (row.images == null) return
+  check(
+    Array.isArray(row.images) &&
+      row.images.length <= 12 &&
+      row.images.every((id: unknown) => typeof id === 'string' && images.has(id)) &&
+      (!row.image || row.image === row.images[0]),
+    '多页图片缺失或顺序不一致',
+  )
+}
 type Phase = '待备份' | '已写入备份盘' | '已校验' | '已验证恢复'
 type BackupState = {
   phase: Phase
@@ -137,8 +147,13 @@ export async function verifyRestore(folder: string) {
         check(n.kind === 'open' || classroom.get(n.session) === row.course, '课堂场次不完整')
         check(!n.parent || classroom.get(n.parent) === row.course, '课堂父节点不完整')
         check(!n.image || images.has(n.image), '课堂图片丢失')
+        verifyPages(n, images)
         classroom.set(String(row.id), String(row.course))
       }
+      for (const item of db
+        .prepare("SELECT body FROM memory WHERE json_type(body,'$.images') IS NOT NULL")
+        .iterate())
+        verifyPages(JSON.parse(String(item.body)), images)
       if (m.counts.lesson_draft_history != null)
         for (const row of db.prepare('SELECT * FROM lesson_draft_history ORDER BY rowid').iterate()) {
           const draft = JSON.parse(String(row.body))
@@ -148,11 +163,13 @@ export async function verifyRestore(folder: string) {
           )
           check(!row.prev || draftHistory.get(String(row.prev)) === row.course, '草稿版本链不完整')
           check(!draft.image || images.has(draft.image), '历史草稿缺少图片')
+          verifyPages(draft, images)
           draftHistory.set(String(row.version), String(row.course))
         }
       for (const row of db.prepare('SELECT body FROM lesson_drafts').iterate()) {
         const draft = JSON.parse(String(row.body))
         check(!draft.image || images.has(draft.image), '作答草稿缺少图片')
+        verifyPages(draft, images)
         check(m.counts.lesson_draft_history == null || draftHistory.has(draft.version), '草稿版本指针不完整')
       }
       check(

@@ -3,6 +3,7 @@ param(
     [string]$SdkRoot=$env:ANDROID_HOME,
     [string]$JavaHome=$env:JAVA_HOME,
     [switch]$InitializeSigningKey,
+    [switch]$StageRelease,
     [switch]$CheckOnly
 )
 $ErrorActionPreference='Stop'
@@ -30,11 +31,14 @@ function Run([string]$Exe,[string[]]$Options){
     & $Exe @Options
     if($LASTEXITCODE -ne 0){throw ('Build failed at '+[IO.Path]::GetFileName($Exe)+' (exit '+$LASTEXITCODE+')')}
 }
+Run (Join-Path $PSHOME 'pwsh.exe') @('-NoLogo','-NonInteractive','-NoProfile','-File',"$PSScriptRoot/Build-Network.ps1")
+$deps=Join-Path $root '.runtime/app-sdk'
+$jars=@('webkit-1.13.0','core-1.1.0','annotation-experimental-1.4.1')|ForEach-Object { Join-Path $deps "androidx/$_/classes.jar" }
 $version=(Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw|ConvertFrom-Json).nativeClientVersion
 [xml]$manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml') -Raw
 if($manifest.manifest.versionName -ne $version){throw 'APK and host versions do not match.'}
 $stage=Join-Path $root ('verification/app-build/android-'+[Guid]::NewGuid().ToString('N'))
-$out=Join-Path $root '.runtime/apps/android'
+$out=Join-Path $root $(if($StageRelease){'verification/mobile3/release-android'}else{'.runtime/apps/android'})
 $dirs=@('gen','classes','tests','dex','res','res/drawable-nodpi')
 foreach($dir in $dirs){New-Item -ItemType Directory -Path (Join-Path $stage $dir) -Force|Out-Null}
 foreach($folder in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'res') -Directory){
@@ -44,13 +48,18 @@ Copy-Item -LiteralPath (Join-Path $root 'public/cml-512.png') -Destination (Join
 Run $aapt @('compile','--dir',"$stage/res",'-o',"$stage/res.zip")
 Run $aapt @('link','-I',$platform,'--manifest',"$PSScriptRoot/AndroidManifest.xml",'--java',"$stage/gen",'-o',"$stage/shell.apk","$stage/res.zip")
 $src=@(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src'),(Join-Path $stage 'gen') -Filter '*.java' -Recurse -File|ForEach-Object FullName)
-Run $javac (@('--release','8','-encoding','UTF-8','-g:none','-Xlint:-options','-classpath',$platform,'-d',"$stage/classes")+$src)
+Run $javac (@('--release','8','-encoding','UTF-8','-g:none','-Xlint:-options','-classpath',(@($platform)+$jars -join ';'),'-d',"$stage/classes")+$src)
 Run $javac @('--release','8','-encoding','UTF-8','-Xlint:-options','-classpath',"$stage/classes",'-d',"$stage/tests","$PSScriptRoot/test/EndpointTest.java")
 Run $java @('-cp',"$stage/classes;$stage/tests",'app.carbonmodellab.study.EndpointTest')
 $bytecode=@(Get-ChildItem -LiteralPath "$stage/classes" -File -Recurse -Filter '*.class'|ForEach-Object FullName)
-Run $java (@('-cp',$d8,'com.android.tools.r8.D8','--release','--lib',$platform,'--min-api','26','--output',"$stage/dex")+$bytecode)
+Run $java (@('-cp',$d8,'com.android.tools.r8.D8','--release','--lib',$platform,'--min-api','26','--output',"$stage/dex")+$bytecode+$jars)
 $zip=[IO.Compression.ZipFile]::Open("$stage/shell.apk",[IO.Compression.ZipArchiveMode]::Update)
-try{[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$stage/dex/classes.dex",'classes.dex')}finally{$zip.Dispose()}
+try{
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$stage/dex/classes.dex",'classes.dex')
+    foreach($abi in 'arm64-v8a','x86_64'){
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$deps/cmlnet/$abi/libcmlnet.so","lib/$abi/libcmlnet.so",[IO.Compression.CompressionLevel]::Optimal)
+    }
+}finally{$zip.Dispose()}
 Run $align @('-f','-p','4',"$stage/shell.apk","$stage/aligned.apk")
 if($CheckOnly){ Write-Output 'PASS: resources, manifest, Android classes, policy tests, dex and alignment. No key accessed.';return }
 $keys=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CarbonModelLab/AndroidSigning'
@@ -98,16 +107,19 @@ Run $align @('-c','-p','4',"$stage/CML-Android.apk")
 $badging=@(& $aapt dump badging "$stage/CML-Android.apk")
 if($LASTEXITCODE -or !($badging -match "^package: name='app.carbonmodellab.study'") -or !($badging -match '^launchable-activity:') -or ($badging -match 'application-debuggable')){throw 'Unexpected package identity or launcher.'}
 $badging|Set-Content -LiteralPath "$stage/badging.txt" -Encoding utf8
-$extra=$badging|Where-Object {$_ -match '^uses-permission' -and $_ -notmatch "name='android.permission.INTERNET'"}
+$extra=$badging|Where-Object {$_ -match '^uses-permission' -and $_ -notmatch "name='android.permission.(INTERNET|ACCESS_NETWORK_STATE)'"}
 if($extra){throw 'Unexpected Android permissions.'}
 $seen=[IO.Compression.ZipFile]::OpenRead("$stage/CML-Android.apk")
 try{
     foreach($entry in $seen.Entries){
-        if($entry.FullName -notmatch '^(?:AndroidManifest\.xml|classes\.dex|resources\.arsc|res/[\w./-]+|META-INF/[\w.-]+)$'){throw 'Unexpected APK content.'}
+        if($entry.FullName -notmatch '^(?:AndroidManifest\.xml|classes\.dex|resources\.arsc|lib/(?:arm64-v8a|x86_64)/libcmlnet\.so|res/[\w./-]+|META-INF/[\w.-]+)$'){throw 'Unexpected APK content.'}
     }
 }finally{$seen.Dispose()}
 $final=Join-Path $out 'CML-Android.apk'
 $record=Join-Path $out 'release.json'
+if($StageRelease -and (Test-Path -LiteralPath "$root/.runtime/apps/android/release.json")){
+  if((Get-Content -LiteralPath "$root/.runtime/apps/android/release.json" -Raw|ConvertFrom-Json).certificate -ne $fingerprint){throw 'Original Android signing identity does not match'}
+}
 if(Test-Path -LiteralPath $record){
    $old=Get-Content $record -Raw|ConvertFrom-Json
    if($old.certificate -ne $fingerprint){throw 'Signing certificate changed. Existing release protected.'}

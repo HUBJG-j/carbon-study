@@ -19,6 +19,7 @@ public final class EndpointTest {
             ||Endpoint.download(valid,valid+"api/file/../settings") || Endpoint.download(valid,valid+"api/file/%2E%2e/settings")
             ||Endpoint.download(valid,valid+"install/CML-Android.apk"))throw new AssertionError("download scope");
         if(Endpoint.filename("foo/../q.txt").contains("/"))throw new AssertionError("filename");
+        if(!Endpoint.login("https://login.tailscale.com/a/example")||Endpoint.login("https://login.tailscale.com.example.org/a/example")||Endpoint.login("http://login.tailscale.com/a/example")) throw new AssertionError("login origin");
         System.out.println("PASS Android: approved origins, malformed hosts, private navigation, scoped downloads and filenames.");
     }
 }

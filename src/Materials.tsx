@@ -1,3 +1,5 @@
+import { PickPicture } from './Picture.tsx'
+import { MaterialPhoto } from './PhotoPages.tsx'
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, useRef } from 'react'
 import {
   Upload,
@@ -228,6 +230,26 @@ export function UploadForm({ x }: { x: DialogState }) {
               disabled={uploading}
               onChange={(e) => selectFiles(Array.from(e.target.files || []))}
             />
+            {!uploading && (
+              <div className="camera-strip">
+                <PickPicture
+                  camera
+                  label="资料库拍照"
+                  attach={(file) => {
+                    const ext =
+                      file.name.match(/\.(jpe?g|heic|heif|webp|png)$/i)?.[0] ||
+                      ({ 'image/heic': '.heic', 'image/png': '.png' } as Record<string, string>)[file.type] ||
+                      '.jpg'
+                    const item = new window.File([file], '课堂照片-' + Date.now() + ext, {
+                      type: file.type,
+                      lastModified: file.lastModified,
+                    })
+                    selectFiles(existing ? [item] : [...files.slice(processed), item])
+                  }}
+                />
+                <small>{files.length && !existing ? '继续拍照添加资料' : '拍照保存到资料库'}</small>
+              </div>
+            )}
             <button
               className={'dropzone ' + (drag ? 'over' : '')}
               type="button"
@@ -255,9 +277,20 @@ export function UploadForm({ x }: { x: DialogState }) {
             {files.length > 0 && (
               <div className="boxlist">
                 {files.map((f, i) => (
-                  <div className="row" key={i}>
-                    <span>{f.name}</span>
-                    <small>{i < processed ? '已保存' : sizeLabel(f.size)}</small>
+                  <div key={i}>
+                    {f.type.startsWith('image/') && i >= processed && (
+                      <MaterialPhoto
+                        file={f}
+                        disabled={uploading}
+                        remove={() =>
+                          selectFiles(files.slice(processed).filter((_, j) => j !== i - processed))
+                        }
+                      />
+                    )}
+                    <div className="row">
+                      <span>{f.name}</span>
+                      <small>{i < processed ? '已保存' : sizeLabel(f.size)}</small>
+                    </div>
                   </div>
                 ))}
               </div>

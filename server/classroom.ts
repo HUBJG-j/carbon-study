@@ -3,7 +3,8 @@ import type { Teaching, Turn } from './teaching.ts'
 import type { Course } from '../shared.ts'
 import { context } from './tools.ts'
 import { append, courseGuard, events, sessions, taskBasis } from './flow.ts'
-import { photo, readPhoto } from './photos.ts'
+import { pageIds, checkPages } from './photos.ts'
+import { prepareDelivery, pageProtocol } from './pages.ts'
 import { lessonPrompt, shortNode } from './lesson-protocol.ts'
 import { finishLesson } from './grading.ts'
 import {
@@ -21,6 +22,8 @@ import type { Evidence, WorkspaceRecord } from '../ai-access.ts'
 import {
   mainThread,
   selectedTeacher,
+  pageList,
+  photoFields,
   questionBook,
   sessionStatus,
   teacherTag,
@@ -148,8 +151,12 @@ export class Classroom {
     const plain = (model: string) => ({ model, efforts: [], image: false })
     return [
       native('codex', 'Codex', [plain(''), ...models]),
-      native('dsh', 'DSH', [plain('')]),
-      native('antigravity', 'Antigravity', ['pro', 'flash', 'flash_lite'].map(plain)),
+      native('dsh', 'DSH', [{ ...plain(''), image: true }]),
+      native(
+        'antigravity',
+        'Antigravity',
+        ['pro', 'flash', 'flash_lite'].map((m) => ({ ...plain(m), image: true })),
+      ),
       ...this.d.kv<Row[]>('providers', []).map((p) => ({
         id: p.id,
         label: p.label,
@@ -258,10 +265,11 @@ export class Classroom {
       const before = validDraft(d, c, session, key, a.version)
       const text = typeof a.text === 'string' ? a.text : ''
       check(text.length <= 16000, '草稿最多 16000 个字符')
-      const image = txt(a.image, 64) || undefined
-      if (image) photo(d, c, session, image)
-      if (before && before.text === text && before.image === image) return before
-      const draft: Draft = { key, version: uid(), text, image, at: now() }
+      const images = pageIds(a)
+      checkPages(d, c, session, images)
+      if (before && before.text === text && JSON.stringify(pageList(before)) === JSON.stringify(images))
+        return before
+      const draft: Draft = { key, version: uid(), text, ...photoFields(images), at: now() }
       d.run(
         'INSERT INTO lesson_draft_history VALUES(?,?,?,?,?)',
         draft.version,
@@ -316,8 +324,8 @@ export class Classroom {
         check(origin, '原文节点不属于本课')
         const anchor = anchorOf(origin, a.anchor)
         const id = uid(),
-          image = txt(a.image, 64) || undefined
-        if (image) photo(d, c, session, image)
+          images = pageIds(a)
+        checkPages(d, c, session, images)
         append(d, c, {
           ...common,
           id,
@@ -326,7 +334,7 @@ export class Classroom {
           text: anchor.quote,
           anchor,
           parent: origin.id,
-          image,
+          ...photoFields(images),
           teacher,
         })
         return { session, thread: id, head: d.save(c, '主讲 · 新建旁支追问') }
@@ -460,11 +468,12 @@ export class Classroom {
     const provider = d.kv<Row[]>('providers', []).find((p) => p.id === agent)
     check(['codex', 'dsh', 'antigravity'].includes(agent) || provider, '模型配置已移除，请手动选择老师')
     const question = txt(a.text, 16000)
+    const attached = pageIds(a)
     const answers: {
       question: LessonNode
       text: string
       attempt: number
-      image?: string
+      images: string[]
       version?: string
     }[] = []
     if (a.answers != null) {
@@ -476,12 +485,12 @@ export class Classroom {
         const q = book.find((v) => v.question.id === input?.id)
         check(q && !answers.some((v) => v.question.id === q.question.id), '题目不在本课堂或已重复提交')
         const text = txt(input.text, 16000)
-        const image = txt(input.image, 64) || undefined
-        check(text || image, '请先作答')
+        const images = pageIds(input)
+        check(text || images.length, '请先作答')
         answers.push({
           question: q.question,
           text,
-          image,
+          images,
           attempt: q.answers.length + 1,
           version: input.version,
         })
@@ -490,6 +499,8 @@ export class Classroom {
     const automatic = a.automatic === true
     const permit = granted(d, c, session, agent)
     const researchJob = txt(a.researchJob, 64)
+    let previousPages: string[] = [],
+      pageGroups: { no: string; count: number }[] = []
     let external: Evidence[] = [],
       depth = 0,
       carry: string[] = [],
@@ -516,7 +527,7 @@ export class Classroom {
       check(
         !automatic &&
           !answers.length &&
-          !a.image &&
+          !attached.length &&
           !question &&
           a.confirmTools === true &&
           parent.workspace?.depth < 2,
@@ -528,6 +539,8 @@ export class Classroom {
         '访问授权已变化，请重新提问',
         409,
       )
+      previousPages = parent.delivery?.ids ?? pageList(parent.lesson)
+      pageGroups = parent.lesson.pageGroups || []
       depth = parent.workspace.depth + 1
       originalQuestion = parent.workspace.originalQuestion || prior.question
       carry = parent.lesson.carry?.length
@@ -548,7 +561,7 @@ export class Classroom {
           !!last.advance &&
           !pending.length &&
           !answers.length &&
-          !a.image &&
+          !attached.length &&
           !question,
         '已到等待节点或连续推进上限',
         409,
@@ -557,26 +570,34 @@ export class Classroom {
       ? '继续当前教学单元。'
       : researchJob
         ? '已核对资料请求，请按本次工具返回的结果继续解答。'
-        : question || (!answers.length && a.image ? '请解释这张图片。' : '')
+        : question ||
+          (!answers.length && (attached.length || (side && turns.length === 1 && pageList(root).length))
+            ? '请解释所附图片。'
+            : '')
     check(promptText || answers.length, '请填写课堂消息')
-    check(!answers.length || (!question && !a.image), '请单独提交作答')
-    const images = [...answers.map((v) => v.image), txt(a.image, 64) || undefined].filter(Boolean) as string[]
-    check(images.length <= 1, '每轮发送一张图片，请将不同图片分次提交')
-    const image = images[0] || (side && turns.length === 1 ? root.image : undefined)
-    let ocr = ''
-    if (image) {
-      photo(d, c, session, image)
-      if (!teacher.vision) {
-        ocr = await readPhoto(d, c, session, image)
-        check(ocr.trim(), '这张图片未识别出文字，当前老师不支持看图。请补写内容或手动选用支持原图的模型')
-      }
+    check(!answers.length || (!question && !attached.length), '请单独提交作答')
+    const images = researchJob
+      ? previousPages
+      : answers.length
+        ? answers.flatMap((v) => v.images)
+        : [...(side && turns.length === 1 ? pageList(root) : []), ...attached]
+    if (images.length) {
+      check(
+        teacher.vision || ['dsh', 'antigravity'].includes(agent),
+        '请先明确选择能接收图片的主讲模型。原图保留在草稿中。',
+      )
+      checkPages(d, c, session, images)
+      if (answers.length)
+        pageGroups = answers.map((v) => ({ no: v.question.exercise!.no, count: v.images.length }))
     }
+    const delivery = prepareDelivery(session, agent, images, teacher.model)
     const input = answers.length
       ? answers.map((v) => ({
           no: v.question.exercise!.no,
           text: v.text,
           attempt: v.attempt,
-          hasImage: !!v.image,
+          hasImage: !!v.images.length,
+          pages: v.images.length,
         }))
       : promptText
     check(JSON.stringify(input).length < 56000, '本轮文字过多，请分次提交')
@@ -648,9 +669,18 @@ export class Classroom {
       submissions: answers.map((v) => shortNode(v.question)),
       input,
       automatic,
-      picture: image ? (teacher.vision ? '本轮附原图' : { mode: 'OCR，未提供原图', text: ocr }) : undefined,
+      picture: delivery
+        ? {
+            mode: '原图',
+            count: images.length,
+            pageGroups,
+            order: '按题号出现顺序依次附图，各题从第一页到末页',
+          }
+        : undefined,
     }
-    const prompt = lessonPrompt(info, refs, request, side)
+    const prompt = [pageProtocol(delivery), lessonPrompt(info, refs, request, side)]
+      .filter(Boolean)
+      .join('\n')
     const receipt = d.tx(() => {
       const fresh = current(d, a)
       checkActive(d, fresh, a)
@@ -695,13 +725,8 @@ export class Classroom {
         job: id,
         returned: returned.length ? returned : undefined,
       }
-      const picture = image
-        ? {
-            image,
-            imageMode: teacher.vision ? ('original' as const) : ('ocr' as const),
-            ocr: ocr || undefined,
-          }
-        : {}
+      const picture = (ids: string[]) =>
+        ids.length ? { ...photoFields(ids), imageMode: 'original' as const } : {}
       const clear = (key: string, version?: string) => {
         validDraft(d, course, session, key, version)
         d.run('DELETE FROM lesson_drafts WHERE branch=? AND session=? AND key=?', c.branch, session, key)
@@ -718,7 +743,7 @@ export class Classroom {
             text: v.text,
             attempt: v.attempt,
             draftVersion: v.version || undefined,
-            ...(v.image ? picture : {}),
+            ...picture(v.images),
           }),
         )
       }
@@ -730,7 +755,7 @@ export class Classroom {
             kind: 'prompt',
             text: message,
             parent: last.id,
-            ...picture,
+            ...picture(researchJob ? [] : images),
             status: researchJob ? 'research' : automatic ? 'automatic' : 'submitted',
           }),
         )
@@ -748,6 +773,7 @@ export class Classroom {
           source: posted.map((n) => 'lesson:' + n.id),
         })
       d.set('turn:' + id, {
+        delivery,
         workspace: {
           ...resourceMeta(workspace, permit, depth),
           originalQuestion: originalQuestion || undefined,
@@ -762,7 +788,8 @@ export class Classroom {
           thread,
           teacher,
           carry,
-          image,
+          pageGroups,
+          ...photoFields(images),
           posted: posted.map((n) => n.id),
           remaining: researchJob ? 0 : automatic ? last.advance! - 1 : 2,
         },

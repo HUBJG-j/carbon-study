@@ -435,7 +435,9 @@ def parse(a):
         office(p, kind, skip)
     elif kind == "image":
         from PIL import Image
+        from pillow_heif import register_heif_opener
 
+        register_heif_opener()
         with Image.open(p) as im:
             n = getattr(im, "n_frames", 1)
             if getattr(im, "is_animated", False) and im.format != "TIFF":
