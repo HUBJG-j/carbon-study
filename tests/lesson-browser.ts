@@ -226,7 +226,8 @@ try {
     ctx.fillRect(0, 0, 540, 170)
     ctx.fillStyle = 'black'
     ctx.font = 'bold 64px Arial'
-    ctx.fillText('N = 732', 30, 101)
+    // A three-digit marker can also occur inside a random workspace or memory UUID.
+    ctx.fillText('N = 73261985', 30, 101)
     const image = await new Promise<Blob>((ok) => canvas.toBlob((blob) => ok(blob!), 'image/png'))
     const clipboardData = new DataTransfer()
     clipboardData.items.add(new File([image], 'sample.png', { type: 'image/png' }))
@@ -242,7 +243,7 @@ try {
   await desk.locator('.side-stream .node-conclusion').waitFor()
   assert.equal(calls.at(-1)!.name, 'ask_dsh')
   assert.equal(calls.at(-1)!.args.lessonImages?.length, 1)
-  assert(!calls.at(-1)!.args.prompt.includes('732'))
+  assert(!calls.at(-1)!.args.prompt.replace(/\s/g, '').includes('73261985'))
   assert.equal(await desk.getByLabel('主课消息', { exact: true }).inputValue(), '这里仍然保留我的草稿')
   await button(desk, '收起追问').click()
   await button(desk, '课程流程图').click()

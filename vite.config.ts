@@ -8,14 +8,18 @@ import { earlyRequest } from './server/bootstrap.ts'
 const outDir = process.env.CML_STAGE === '1' ? 'verification/stage-dist' : 'dist'
 
 function fastShell(): Plugin {
+  let dist: string
   return {
     name: 'cml-mobile-shell',
     apply: 'build',
+    configResolved(config) {
+      // A distribution build may have its own output. Never post-process the live UI instead.
+      dist = path.resolve(config.root, config.build.outDir)
+    },
     transformIndexHtml() {
       return [{ tag: 'script', children: earlyRequest, injectTo: 'head-prepend' }]
     },
     closeBundle() {
-      const dist = path.resolve(outDir)
       const read = (f: string) => fs.readFileSync(path.join(dist, f), 'utf8')
       const html = read('index.html')
       if (!html.includes('<script>' + earlyRequest + '</script>'))
